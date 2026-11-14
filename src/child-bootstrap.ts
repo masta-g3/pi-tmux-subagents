@@ -282,7 +282,9 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
     const activity = current || recentActions.length ? { ...(current ? { current } : {}), ...(recentActions.length ? { recent: recentActions } : {}) } : undefined;
     let branch: unknown[] | undefined;
     try { branch = ctx.sessionManager?.getBranch?.(); } catch { branch = undefined; }
-    return { ...hubWorkflowFields(branch), ...(activity ? { activity } : {}) };
+    const model = ctx.model as { provider?: string; id?: string } | undefined;
+    const hubModel = model?.provider && model.id ? { provider: model.provider, id: model.id, thinking: pi.getThinkingLevel() } : undefined;
+    return { ...hubWorkflowFields(branch), ...(activity ? { activity } : {}), ...(hubModel ? { model: hubModel } : {}) };
   }
 
   pi.on("session_start", async (event, ctx) => {

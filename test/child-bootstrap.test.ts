@@ -880,9 +880,10 @@ test("child bootstrap mirrors heartbeats to pi-agent-hub when configured", async
     process.env.PI_SUBAGENT_TASK_PREVIEW = "Inspect auth";
 
     const handlers = loadBootstrapHandlers();
-    await handlers.session_start?.({ type: "session_start" } as any, { cwd: root });
+    await handlers.session_start?.({ type: "session_start" } as any, { cwd: root, model: { provider: "anthropic", id: "claude-sonnet-4-5" } });
 
     const heartbeat = JSON.parse(await readFile(join(hubDir, "heartbeats", "child-1.json"), "utf8"));
+    assert.deepEqual(heartbeat.model, { provider: "anthropic", id: "claude-sonnet-4-5", thinking: "low" });
     assert.equal(heartbeat.kind, "subagent");
     assert.equal(heartbeat.parentId, "parent-1");
     assert.equal(heartbeat.agentName, "scout");
