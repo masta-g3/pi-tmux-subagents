@@ -34,10 +34,8 @@ function finalAssistantMessage(messages: MessageLike[] | undefined): MessageLike
   return undefined;
 }
 
-function finalAssistantText(messages: MessageLike[] | undefined): string | undefined {
-  const message = finalAssistantMessage(messages);
-  if (!message) return undefined;
-  if (typeof message.content === "string") return message.content.trim();
+function assistantText(message: MessageLike): string | undefined {
+  if (typeof message.content === "string") return message.content.trim() || undefined;
   if (!Array.isArray(message.content)) return undefined;
   const text = message.content
     .filter(isTextPart)
@@ -45,6 +43,17 @@ function finalAssistantText(messages: MessageLike[] | undefined): string | undef
     .join("\n")
     .trim();
   return text || undefined;
+}
+
+// Pi runs queued user messages in the same run. An assistant message directly followed by
+// one is an answer the agent had finished, so the turn result keeps it with the final answer.
+function finalAssistantText(messages: MessageLike[] | undefined): string | undefined {
+  const final = finalAssistantMessage(messages);
+  if (!final || !messages) return undefined;
+  const answers = messages.filter((message, index) => message === final
+    || (message.role === "assistant" && messages[index + 1]?.role === "user"));
+  const texts = answers.map(assistantText).filter((text): text is string => Boolean(text));
+  return texts.join("\n\n---\n\n") || undefined;
 }
 
 function isTextPart(part: unknown): part is { type: string; text: string } {

@@ -359,13 +359,17 @@ export async function readSubagentResult(root: string, id: string, expected?: Su
   return status.resultPath ? readOptional(status.resultPath) : undefined;
 }
 
+export type DeliverAs = "followUp" | "steer";
+
+/** A busy child receives the message as a queued follow-up by default, or as a steer into its current run. */
 export async function sendSubagentMessage(
   root: string,
   idOrPrefix: string,
   message: string,
   tmux: TmuxExecutor = execTmux,
+  deliverAs: DeliverAs = "followUp",
 ): Promise<SubagentStatusResult> {
-  return sendSubagentMessageInternal(root, idOrPrefix, message, false, tmux);
+  return sendSubagentMessageInternal(root, idOrPrefix, message, false, tmux, deliverAs);
 }
 
 export async function sendSubagentAttentionReply(
@@ -383,12 +387,15 @@ async function sendSubagentMessageInternal(
   message: string,
   allowAttentionReply: boolean,
   tmux: TmuxExecutor,
+  deliverAs: DeliverAs = "followUp",
 ): Promise<SubagentStatusResult> {
   const status = await getSubagentStatus(root, idOrPrefix, tmux);
   if (status.status === "stopped") throw new Error(`Cannot send to stopped subagent: ${status.job.id}`);
-  const busy = status.status === "starting" || status.status === "running";
-  if (busy && (!allowAttentionReply || !status.heartbeat?.attention)) throw new Error(`Cannot send to busy subagent ${status.job.id}; wait until it is idle.`);
-  await sendMessage(tmux, status.job.tmuxSession, message);
+  const answering = allowAttentionReply && Boolean(status.heartbeat?.attention);
+  // The child's editor may not exist yet while it starts.
+  if (status.status === "starting" && !answering) throw new Error(`Cannot send to starting subagent ${status.job.id}; retry once it is running.`);
+  const queue = status.status === "running" && !answering && deliverAs === "followUp";
+  await sendMessage(tmux, status.job.tmuxSession, message, queue ? "M-Enter" : "Enter");
   return getSubagentStatus(root, status.job.id, tmux);
 }
 

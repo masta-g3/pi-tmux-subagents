@@ -7,7 +7,7 @@ import { formatAgentStatus } from "./format.js";
 import { renderToolCall, renderToolResult } from "./render.js";
 import { STATUS_KEY } from "./names.js";
 import { stateRoot } from "./paths.js";
-import { DEFAULT_IDLE_TIMEOUT_MS, cancelSubagent, getSubagentStatus, getSubagentStatuses, readSubagentResult, resumeSubagent, launchSubagent, sendSubagentAttentionReply, sendSubagentMessage, waitForAnySubagent, waitForSubagent } from "./run.js";
+import { DEFAULT_IDLE_TIMEOUT_MS, type DeliverAs, cancelSubagent, getSubagentStatus, getSubagentStatuses, readSubagentResult, resumeSubagent, launchSubagent, sendSubagentAttentionReply, sendSubagentMessage, waitForAnySubagent, waitForSubagent } from "./run.js";
 import { isFreshSessionSummary, readSessionSummaries, SESSION_SUMMARY_STALE_MS, type SessionSummaryMetadata } from "./session-summary.js";
 import { loadJobs, resolveJob } from "./state.js";
 import { createSubagentsLibraryView, formatAgentLibraryList } from "./subagents-library-view.js";
@@ -23,6 +23,7 @@ type ToolParams = {
   task?: string;
   label?: string;
   message?: string;
+  deliverAs?: DeliverAs;
   wait?: boolean;
   timeoutMs?: number;
   background?: boolean;
@@ -411,6 +412,7 @@ const TmuxSubagentParams = {
     task: { type: "string", description: "Task for launch." },
     label: { type: "string", description: "Optional short dashboard label for launch; prefix with agent type, e.g. worker-auth or scout-api." },
     message: { type: "string", description: "Follow-up message for send or resume. Required for resume." },
+    deliverAs: { type: "string", enum: ["followUp", "steer"], default: "followUp", description: "For send to a running child. followUp (default) queues the message until the current task finishes. steer delivers it after the current tool calls, before the next model call, to redirect the work in progress. Ignored when the child is idle." },
     wait: { type: "boolean", description: "For send/resume, wait for the next completed turn. Default false; use true only when blocked." },
     timeoutMs: { type: "number", description: "Optional timeout for wait or send/resume with wait=true. Choose a useful bounded wait rather than repeated short status/wait loops. Timeout leaves children alive; do not relaunch them." },
     background: { type: "boolean", description: "Return immediately after spawning the tmux child. Default false." },
@@ -481,14 +483,6 @@ function formatStoppedSendHint(status: SubagentStatusResult): string {
       ? "For a follow-up, use resume with childId and message. For expected iterative work, launch with autoStopOnComplete: false and stop when finished."
       : undefined,
   ].filter(Boolean).join("\n");
-}
-
-function formatBusySendHint(status: SubagentStatusResult): string {
-  return [
-    `Cannot send to busy subagent ${status.job.id}; wait until it is idle.`,
-    `Check later with: tmux_subagent({ action: "status", childId: "${status.job.id}" })`,
-    "Do useful work before checking again. If blocked, use one suitably bounded wait; do not relaunch this child.",
-  ].join("\n");
 }
 
 function formatTimeoutHint(error: unknown, childId?: string): string {
@@ -941,8 +935,9 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
           if (!hasSavedSession(before.job)) return reply(formatStoppedSendHint(before), before, true);
           return resumeDenied(before.job) ? resumeDeniedReply() : resumeChild(before.job, message);
         }
-        if ((before.status === "starting" || before.status === "running") && !before.heartbeat?.attention) return reply(formatBusySendHint(before), before, true);
-        let status = before.heartbeat?.attention ? await sendSubagentAttentionReply(root, before.job.id, message) : await sendSubagentMessage(root, before.job.id, message);
+        const queued = before.status === "running" && !before.heartbeat?.attention;
+        const deliverAs = params.deliverAs ?? "followUp";
+        let status = before.heartbeat?.attention ? await sendSubagentAttentionReply(root, before.job.id, message) : await sendSubagentMessage(root, before.job.id, message, undefined, deliverAs);
         sessionJobIds.add(before.job.id);
         pendingTurns.set(before.job.id, before.latestTurn?.index ?? 0);
         trackStatus(status);
@@ -951,7 +946,9 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
         }
         trackStatus(status);
         // Without wait the latest result is the previous turn; do not point the parent at it.
-        return reply(params.wait ? await formatTurnResult(root, status) : `Sent to ${jobDisplayName(before.job)}. Use wait for its next turn.`, params.wait ? status : { ...status, pendingTurn: before.latestTurn?.index ?? 0 }, status.status === "error");
+        return reply(params.wait ? await formatTurnResult(root, status) : queued
+          ? `${deliverAs === "steer" ? "Steered" : "Queued for"} ${jobDisplayName(before.job)} while it works. Use wait for its next turn.`
+          : `Sent to ${jobDisplayName(before.job)}. Use wait for its next turn.`, params.wait ? status : { ...status, pendingTurn: before.latestTurn?.index ?? 0 }, status.status === "error");
       };
 
       if (params.action === "resume") {

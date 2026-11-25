@@ -442,22 +442,35 @@ test("sendSubagentAttentionReply allows explicit attention while running", async
   assert.ok(calls.some((args) => args[0] === "set-buffer" && args.includes("Use option A")));
 }));
 
-test("sendSubagentMessage rejects busy sessions", async () => withNoAgentHub(async () => {
+test("sendSubagentMessage queues follow-ups for busy sessions and steers on request", async () => withNoAgentHub(async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-tmux-send-busy-test-"));
-  const tmux: TmuxExecutor = async () => ({ stdout: "", stderr: "" });
+  const calls: string[][] = [];
+  const tmux: TmuxExecutor = async (args) => {
+    calls.push(args);
+    return { stdout: "", stderr: "" };
+  };
   const job = await launchSubagent({ stateRoot: root, cwd: root, agent, task: "Inspect auth", background: true, tmux });
   const jobDir = join(root, "jobs", job.id);
   await mkdir(jobDir, { recursive: true });
-  await writeFile(join(jobDir, "heartbeat.json"), JSON.stringify({
+  const heartbeat = (state: string) => writeFile(join(jobDir, "heartbeat.json"), JSON.stringify({
     jobId: job.id, executionId: job.executionId,
     cwd: root,
-    state: "running",
+    state,
     stateSince: 2,
     updatedAt: 3,
     seenRunning: true
   }), "utf8");
+  const submitKeys = () => calls.filter((args) => args[0] === "send-keys").map((args) => args.at(-1));
 
-  await assert.rejects(() => sendSubagentMessage(root, job.id, "hello", tmux), /busy subagent/);
+  await heartbeat("running");
+  await sendSubagentMessage(root, job.id, "later", tmux);
+  await sendSubagentMessage(root, job.id, "redirect", tmux, "steer");
+  await heartbeat("waiting");
+  await sendSubagentMessage(root, job.id, "idle", tmux);
+  assert.deepEqual(submitKeys(), ["M-Enter", "Enter", "Enter"]);
+
+  await writeFile(join(jobDir, "heartbeat.json"), JSON.stringify({ jobId: job.id, executionId: job.executionId, cwd: root, state: "starting", stateSince: 2, updatedAt: 3 }), "utf8");
+  await assert.rejects(() => sendSubagentMessage(root, job.id, "hello", tmux), /starting subagent/);
 }));
 
 test("waitForSubagent can wait for a later completed turn", async () => withNoAgentHub(async () => {

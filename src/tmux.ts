@@ -55,12 +55,13 @@ export async function capturePane(tmux: TmuxExecutor, sessionName: string): Prom
   }
 }
 
-export async function sendMessage(tmux: TmuxExecutor, sessionName: string, message: string): Promise<void> {
+// Pi submits with Enter; while busy, Enter steers and Alt+Enter (M-Enter) queues a follow-up.
+export async function sendMessage(tmux: TmuxExecutor, sessionName: string, message: string, submitKey: "Enter" | "M-Enter" = "Enter"): Promise<void> {
   const bufferName = `pi-tmux-subagents-${randomUUID()}`;
   await tmux(["set-buffer", "-b", bufferName, "--", message]);
   try {
     await tmux(["paste-buffer", "-p", "-r", "-b", bufferName, "-t", sessionName]);
-    await tmux(["send-keys", "-t", sessionName, "Enter"]);
+    await tmux(["send-keys", "-t", sessionName, submitKey]);
   } finally {
     await tmux(["delete-buffer", "-b", bufferName]);
   }

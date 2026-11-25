@@ -43,6 +43,34 @@ test("child completion waits for settled and preserves errors and aborts", async
   }
 });
 
+test("a run with a queued follow-up keeps both answers in its result", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-tmux-followup-result-test-"));
+  const resultPath = join(root, "jobs", "child-1", "result.md");
+  try {
+    await withChildEnv(root, resultPath, async () => {
+      const handlers = loadBootstrapHandlers();
+      const ctx = { cwd: root, isIdle: () => true };
+      try {
+        await handlers.agent_start?.({}, ctx);
+        await handlers.agent_end?.({ messages: [
+          { role: "user", content: "task" },
+          { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "checking" }] },
+          { role: "toolResult", content: "ok" },
+          { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "first answer" }] },
+          { role: "user", content: "queued follow-up" },
+          { role: "assistant", stopReason: "stop", content: "second answer" },
+        ] }, ctx);
+        await handlers.agent_settled?.({}, ctx);
+        assert.equal(await readFile(resultPath, "utf8"), "first answer\n\n---\n\nsecond answer\n");
+      } finally {
+        await handlers.session_shutdown?.({}, ctx);
+      }
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("interrupted runs mirror waiting to Hub while the producer keeps the error", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-tmux-interrupt-mirror-test-"));
   const resultPath = join(root, "jobs", "child-1", "result.md");
