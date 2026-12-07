@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { loadJobs, resolveJob, upsertJob, updateJob, withStateLock } from "../src/state.js";
+import { loadJobs, resolveJob, saveJobs, STOPPED_JOB_LIMIT, upsertJob, updateJob, withStateLock } from "../src/state.js";
 import type { TmuxSubagentJob } from "../src/types.js";
 
 function makeJob(id: string, root: string): TmuxSubagentJob {
@@ -174,4 +174,22 @@ test("resolveJob accepts exact ids and unique prefixes", async () => {
   assert.equal((await resolveJob(root, "abc")).id, "abcdef");
   await upsertJob(root, makeJob("abc999", root));
   await assert.rejects(() => resolveJob(root, "abc"), /Ambiguous job/);
+});
+
+test("saveJobs keeps live jobs and only the most recent stopped history", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-tmux-state-prune-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  const stopped = Array.from({ length: STOPPED_JOB_LIMIT + 5 }, (_, index) => ({ ...makeJob(`s${index}`, root), status: "stopped" as const, updatedAt: now - index }));
+  const old = { ...makeJob("old", root), status: "error" as const, updatedAt: now - 30 * day };
+  const running = { ...makeJob("running", root), status: "running" as const, updatedAt: 1 };
+  await saveJobs(root, { version: 1, jobs: [running, old, ...stopped.slice().reverse()] });
+
+  const ids = (await loadJobs(root)).jobs.map(job => job.id);
+  assert.ok(ids.includes("running"));
+  assert.ok(ids.includes("old"));
+  assert.equal(ids.length, STOPPED_JOB_LIMIT + 2);
+  assert.ok(ids.includes("s0") && !ids.includes(`s${STOPPED_JOB_LIMIT}`));
+  assert.equal(ids[0], "running");
 });

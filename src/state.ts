@@ -7,6 +7,7 @@ import type { TmuxSubagentJob, TmuxSubagentsRegistry } from "./types.js";
 const LOCK_RETRY_MS = 25;
 const LOCK_TIMEOUT_MS = 30_000;
 const ABANDONED_EMPTY_LOCK_MS = 5_000;
+export const STOPPED_JOB_LIMIT = 500;
 
 export const emptyJobs = (): TmuxSubagentsRegistry => ({ version: 1, jobs: [] });
 
@@ -116,8 +117,19 @@ export async function loadJobs(root: string): Promise<TmuxSubagentsRegistry> {
   return registry;
 }
 
+// Every writer rewrites the whole registry under one lock, so stopped history
+// must stay bounded. Job directories and Pi sessions are left in place.
+function pruneStoppedJobs(registry: TmuxSubagentsRegistry): TmuxSubagentsRegistry {
+  const kept = new Set(registry.jobs
+    .filter(job => job.status === "stopped")
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, STOPPED_JOB_LIMIT));
+  const jobs = registry.jobs.filter(job => job.status !== "stopped" || kept.has(job));
+  return jobs.length === registry.jobs.length ? registry : { ...registry, jobs };
+}
+
 export async function saveJobs(root: string, registry: TmuxSubagentsRegistry): Promise<void> {
-  await writeJsonAtomic(jobsPath(root), registry);
+  await writeJsonAtomic(jobsPath(root), pruneStoppedJobs(registry));
 }
 
 export async function updateJobs(
