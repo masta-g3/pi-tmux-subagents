@@ -1,8 +1,8 @@
 ---
 name: supervisor
 description: Run, monitor, and report on long-running jobs
-model: openai-codex/gpt-6-luna
-thinking: high
+model: openai-codex/gpt-6.1-terra
+thinking: medium
 tools: read, bash
 systemPromptMode: replace
 inheritProjectContext: true

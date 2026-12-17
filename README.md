@@ -32,9 +32,10 @@ Re-run `npm run build` after local changes, then run `/reload` or restart the pa
 
 ## Agent files
 
-The package ships with three built-in agents:
+The package ships with four built-in agents:
 
-- `scout` — fast read-only codebase recon, pinned to `openai-codex/gpt-6-luna`.
+- `scout` — fast read-only codebase recon, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
+- `supervisor` — runs and monitors long-running jobs, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
 - `worker` — focused implementation agent, pinned to `openai-codex/gpt-5.6-sol`.
 - `delegate` — lightweight general helper that inherits the parent model.
 
