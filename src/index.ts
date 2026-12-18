@@ -456,17 +456,23 @@ function formatChildGetHint(status: SubagentStatusResult): string {
 
 const INLINE_RESULT_MAX_CHARS = 4000;
 
-// Turn-completing actions return the child's reply so the parent needs no extra read call.
-async function formatTurnResult(root: string, status: SubagentStatusResult): Promise<string> {
+const CHAT_REPLY_MAX_CHARS = 32_000;
+
+async function turnResult(root: string, status: SubagentStatusResult) {
   const card = formatAgentStatus(status);
-  if (!["waiting", "stopped", "error"].includes(status.status) || !statusResultPath(status)) return card;
-  const text = (await readSubagentResult(root, status.job.id, status))?.trim();
-  if (!text) return card;
+  const isError = status.status === "error";
+  const answer = ["waiting", "stopped", "error"].includes(status.status) && statusResultPath(status)
+    ? (await readSubagentResult(root, status.job.id, status))?.trim() : undefined;
+  if (!answer) return text(card, status, isError);
   const seen = pendingTurns.get(status.job.id);
   if (seen !== undefined && (status.latestTurn?.index ?? 0) > seen) pendingTurns.delete(status.job.id);
-  if (text.length > INLINE_RESULT_MAX_CHARS) return `${card}\n\n${text.slice(0, INLINE_RESULT_MAX_CHARS)}\n[truncated; read the full result at the path above]`;
+  // Snapshot only the completed turn for chat replay, independently of the model's limit.
+  const replyText = answer.length > CHAT_REPLY_MAX_CHARS
+    ? `${answer.slice(0, CHAT_REPLY_MAX_CHARS)}\n\n[truncated; full reply: ${statusResultPath(status)}]` : answer;
+  const details = { ...status, replyText };
+  if (answer.length > INLINE_RESULT_MAX_CHARS) return text(`${card}\n\n${answer.slice(0, INLINE_RESULT_MAX_CHARS)}\n[truncated; read the full result at the path above]`, details, isError);
   const lines = card.split("\n").filter((line) => !/^   (read|next): /.test(line));
-  return `${lines.join("\n")}\n\n${text}`;
+  return text(`${lines.join("\n")}\n\n${answer}`, details, isError);
 }
 
 function hasSavedSession(job: TmuxSubagentJob): boolean {
@@ -925,7 +931,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
         if (!params.wait) return reply(`Resumed ${jobDisplayName(job)} as ${job.id}\nstate: starting`, { ...job, pendingTurn: before.latestTurn?.index ?? 0 });
         const status = await waitForSubagent(root,job.id,undefined,{signal,timeoutMs:params.timeoutMs,afterTurnIndex:before.latestTurn?.index ?? 0,executionId:job.executionId,cancelOnAbort:false});
         trackStatus(status);
-        return reply(await formatTurnResult(root, status),status,status.status === "error");
+        return await turnResult(root, status);
       };
 
       // send and resume each accept a child in either state: a stopped child with a saved session resumes, a live one receives the message.
@@ -945,10 +951,11 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
           status = await waitForSubagent(root, before.job.id, undefined, { signal, timeoutMs: params.timeoutMs, afterTurnIndex: before.latestTurn?.index ?? 0, cancelOnAbort: false });
         }
         trackStatus(status);
+        if (params.wait) return await turnResult(root, status);
         // Without wait the latest result is the previous turn; do not point the parent at it.
-        return reply(params.wait ? await formatTurnResult(root, status) : queued
+        return reply(queued
           ? `${deliverAs === "steer" ? "Steered" : "Queued for"} ${jobDisplayName(before.job)} while it works. Use wait for its next turn.`
-          : `Sent to ${jobDisplayName(before.job)}. Use wait for its next turn.`, params.wait ? status : { ...status, pendingTurn: before.latestTurn?.index ?? 0 }, status.status === "error");
+          : `Sent to ${jobDisplayName(before.job)}. Use wait for its next turn.`, { ...status, pendingTurn: before.latestTurn?.index ?? 0 }, status.status === "error");
       };
 
       if (params.action === "resume") {
@@ -995,7 +1002,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
             });
           }
           trackStatus(status);
-          return reply(await formatTurnResult(root, status), status, status.status === "error");
+          return await turnResult(root, status);
         } catch (error) {
           return failedWaitReply(error, id);
         }
@@ -1061,7 +1068,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
         } : undefined,
       });
       trackStatus(final);
-      return reply(await formatTurnResult(root, final), final, final.status === "error");
+      return turnResult(root, final);
     },
   });
 }

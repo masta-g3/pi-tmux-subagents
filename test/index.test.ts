@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { setImmediate as waitImmediate } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
@@ -1073,6 +1075,20 @@ for (const failedWait of [false, true]) test(`reload restores pending send resul
   }
 });
 
+const chatTheme = { bold: (s: string) => s, fg: (_: string, s: string) => s };
+
+test("chat expands the exact launch task or follow-up, not a prior task", () => {
+  let tool: any;
+  extension({ registerTool(def: any) { tool = def; }, on() {} } as any);
+  for (const action of [undefined, "send", "resume"]) {
+    const args = { action, task: "Launch\nDetails", message: "Follow-up\nDetails" };
+    const render = (expanded: boolean) => tool.renderCall(args, chatTheme, { expanded }).render(80).join("\n");
+    assert.match(render(false), action ? /Follow-up/ : /Launch/);
+    assert.doesNotMatch(render(false), /Details/);
+    assert.match(render(true), action ? /Follow-up\s+Details/ : /Launch\s+Details/);
+  }
+});
+
 test("tmux_subagent wait returns the child result inline", async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-tmux-index-wait-inline-test-"));
   const agentDir = join(root, "agent");
@@ -1097,6 +1113,18 @@ test("tmux_subagent wait returns the child result inline", async () => {
 
     assert.match(result.content[0].text, /READY FOR REFLECT/);
     assert.doesNotMatch(result.content[0].text, /next: read\(/);
+    initTheme("dark", false);
+    const render = (value: unknown, expanded: boolean) => stripVTControlCharacters(
+      tool.renderResult(value, { expanded, isPartial: false }, chatTheme, {}).render(100).join("\n"));
+    assert.match(render(result, false), /Findings: none/);
+    assert.doesNotMatch(render(result, false), /READY FOR REFLECT/);
+    assert.match(render(result, true), /READY FOR REFLECT/);
+    const status = await tool.execute("status", { action: "status", childId: id });
+    assert.doesNotMatch(render(status, true), /Findings: none/);
+    writeFileSync(turnPath, "text ".repeat(900) + "Long reply end");
+    const long = await tool.execute("long", { action: "wait", childId: id, timeoutMs: 1000 });
+    assert.doesNotMatch(long.content[0].text, /Long reply end/);
+    assert.match(render(long, true), /Long reply end/);
   } finally {
     restorePiEnv();
   }

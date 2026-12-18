@@ -1,4 +1,6 @@
-import { Text } from "@earendil-works/pi-tui";
+import { stripVTControlCharacters } from "node:util";
+import { getMarkdownTheme, keyText } from "@earendil-works/pi-coding-agent";
+import { Container, Markdown, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { formatUserStatus, formatUserStatusList } from "./format.js";
 import type { SubagentStatusResult, TmuxSubagentStatus } from "./types.js";
 
@@ -15,14 +17,33 @@ const STATUS_COLOR: Record<TmuxSubagentStatus, string> = {
   error: "error",
 };
 
-export function renderToolCall(args: { action?: string; agent?: string }, theme: ThemeLike): Text {
-  const detail = args.action ?? (args.agent ? `launch ${args.agent}` : undefined);
-  const line = [theme.fg("toolTitle", theme.bold("tmux_subagent")), detail ? theme.fg("muted", detail) : undefined].filter(Boolean).join(" ");
-  return new Text(line, 0, 0);
+function preview(message: string): string {
+  const [first, rest] = message.trim().split("\n", 2);
+  return truncateToWidth(first + (rest === undefined ? "" : "…"), 80);
 }
 
-export function renderToolResult(result: { content?: Array<{ type?: string; text?: string }>; details?: unknown }, _options: unknown, theme: ThemeLike): Text {
-  if (isStatusResult(result.details)) return renderStatus(result.details, theme);
+export function renderToolCall(args: { action?: string; agent?: string; task?: string; message?: string }, theme: ThemeLike, { expanded }: { expanded: boolean }): Text {
+  const detail = args.action ?? (args.agent ? `launch ${args.agent}` : undefined);
+  const message = !args.action ? args.task : args.action === "send" || args.action === "resume" ? args.message : undefined;
+  const line = [theme.fg("toolTitle", theme.bold("tmux_subagent")), detail ? theme.fg("muted", detail) : undefined].filter(Boolean).join(" ");
+  const prompt = typeof message === "string" ? stripVTControlCharacters(message) : "";
+  const key = !expanded && (prompt || args.action === "wait") ? keyText("app.tools.expand") : "";
+  const header = key ? `${line}  ${theme.fg("dim", `${key} to expand`)}` : line;
+  if (!prompt.trim()) return new Text(header, 0, 0);
+  return new Text(`${header}\n${theme.fg("muted", "→")} ${expanded ? prompt : preview(prompt)}`, 0, 0);
+}
+
+export function renderToolResult(result: { content?: Array<{ type?: string; text?: string }>; details?: unknown }, { expanded, isPartial }: { expanded: boolean; isPartial: boolean }, theme: ThemeLike): Text | Container {
+  if (isStatusResult(result.details) && !("pendingTurn" in result.details)) {
+    const status = renderStatus(result.details, theme);
+    if (isPartial || !("replyText" in result.details) || typeof result.details.replyText !== "string") return status;
+    const answer = stripVTControlCharacters(result.details.replyText);
+    const row = new Container();
+    row.addChild(status);
+    row.addChild(new Text(`${theme.fg("muted", "←")} ${expanded ? theme.bold("Reply") : preview(answer)}`, 0, 0));
+    if (expanded) row.addChild(new Markdown(answer, 0, 0, getMarkdownTheme()));
+    return row;
+  }
   if (isStatusListResult(result.details)) return renderStatusList(result.details.statuses, result.details.hiddenStopped ?? 0, theme, result.details.pagination);
   return new Text(result.content?.filter((item) => item.type === "text").map((item) => item.text ?? "").join("\n") ?? "", 0, 0);
 }
