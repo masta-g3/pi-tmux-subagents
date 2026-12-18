@@ -1,14 +1,13 @@
+import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { SUBAGENT_UI } from "./ui-tokens.js";
 import { compactGroupCountSummary, groupCountSummary, sortSubagentRows, type SubagentViewRow } from "./view-model.js";
 
 type Theme = {
-  fg?: (token: string, text: string) => string;
-  bg?: (token: string, text: string) => string;
-  bold?: (text: string) => string;
+  fg?: (token: ThemeColor, text: string) => string;
 };
 
-function fg(theme: Theme, token: string, text: string): string {
+function fg(theme: Theme, token: ThemeColor, text: string): string {
   return theme.fg ? theme.fg(token, text) : text;
 }
 
@@ -28,6 +27,12 @@ function totalCost(rows: SubagentViewRow[]): string | undefined {
   return `${formatCost(withCost.reduce((sum, row) => sum + row.cost!, 0))} ${partial ? `partial ${label}` : label}`;
 }
 
+function stateStart(row: SubagentViewRow): number {
+  if (row.group === "needsInput" && row.status.heartbeat?.attention) return row.status.heartbeat.attention.updatedAt;
+  if (row.group === "done") return row.status.latestTurn?.completedAt ?? row.updatedAt;
+  return row.status.heartbeat?.stateSince ?? row.status.job.createdAt;
+}
+
 function formatAge(updatedAt: number, now: number): string {
   const seconds = Math.floor(Math.max(0, now - updatedAt) / 1000);
   if (seconds < 60) return `${seconds}s`;
@@ -41,7 +46,7 @@ function pad(text: string, width: number): string {
   return `${value}${" ".repeat(Math.max(0, width - visibleWidth(value)))}`;
 }
 
-function exceptionToken(row: SubagentViewRow): string | undefined {
+function exceptionToken(row: SubagentViewRow): ThemeColor | undefined {
   if (row.group === "needsInput") return SUBAGENT_UI.theme.attention;
   if (row.group === "error") return SUBAGENT_UI.theme.error;
   return undefined;
@@ -52,7 +57,7 @@ function renderRow(row: SubagentViewRow, width: number, theme: Theme, now: numbe
   const token = exceptionToken(row);
   const styledGlyph = token ? fg(theme, token, glyph) : glyph;
   const nameWidth = Math.min(SUBAGENT_UI.nameMax, Math.max(SUBAGENT_UI.nameMin, Math.floor(width * 0.22)));
-  const age = formatAge(row.updatedAt, now);
+  const age = formatAge(stateStart(row), now);
   const wide = width >= SUBAGENT_UI.wideViewMin;
   const fixedWidth = 2 + nameWidth + 2 + (wide ? age.length + 2 : 0);
   const detailWidth = Math.max(0, width - fixedWidth);
@@ -66,10 +71,10 @@ function renderRow(row: SubagentViewRow, width: number, theme: Theme, now: numbe
   return truncateToWidth(`${body}${gap}${fg(theme, SUBAGENT_UI.theme.tertiary, age)}`, width);
 }
 
-export function nextWidgetAgeRefreshMs(rows: SubagentViewRow[], now = Date.now()): number | undefined {
+function nextWidgetAgeRefreshMs(rows: SubagentViewRow[], now: number): number | undefined {
   if (!rows.length) return undefined;
   const delays = rows.map((row) => {
-    const age = Math.max(0, now - row.updatedAt);
+    const age = Math.max(0, now - stateStart(row));
     const unit = age < 60_000 ? 1_000 : 60_000;
     return unit - (age % unit) || unit;
   });
@@ -77,14 +82,42 @@ export function nextWidgetAgeRefreshMs(rows: SubagentViewRow[], now = Date.now()
 }
 
 export class SubagentsWidgetComponent {
-  constructor(private rows: SubagentViewRow[], private theme: Theme, private now: () => number = Date.now) {}
+  private width = 0;
+  private lines: string[] = [];
+  private timer?: NodeJS.Timeout;
+  private nextTick?: number;
+
+  constructor(private rows: SubagentViewRow[], private theme: Theme, private now: () => number = Date.now, private requestRender?: () => void) {}
 
   invalidate() {}
 
+  dispose() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.nextTick = undefined;
+  }
+
+  updateRows(rows: SubagentViewRow[]) {
+    this.rows = rows;
+    if (!this.width) return;
+    const previous = this.lines;
+    const next = this.render(this.width);
+    if (previous.length !== next.length || next.some((line, i) => line !== previous[i])) this.requestRender?.();
+  }
+
   render(width: number): string[] {
     const safeWidth = Math.max(1, width);
-    const ordered = sortSubagentRows(this.rows);
+    this.width = safeWidth;
+    const now = this.now();
+    const ordered = sortSubagentRows(this.rows, "launch");
     const visible = ordered.slice(0, SUBAGENT_UI.widgetRowLimit);
+    const delay = safeWidth >= SUBAGENT_UI.wideViewMin ? nextWidgetAgeRefreshMs(visible, now) : undefined;
+    const nextTick = delay === undefined ? undefined : now + delay;
+    if (this.requestRender && nextTick !== this.nextTick) {
+      clearTimeout(this.timer);
+      this.nextTick = nextTick;
+      if (delay !== undefined) this.timer = setTimeout(this.requestRender, delay).unref();
+    }
     const summary = safeWidth < SUBAGENT_UI.wideViewMin
       ? compactGroupCountSummary(ordered)
       : [groupCountSummary(ordered) || "no jobs", totalCost(ordered)].filter(Boolean).join(" · ");
@@ -93,13 +126,14 @@ export class SubagentsWidgetComponent {
     const right = info ? ` ${info} ─` : "";
     const rule = "─".repeat(Math.max(0, safeWidth - visibleWidth(title) - visibleWidth(right)));
     const lines = [fg(this.theme, SUBAGENT_UI.theme.secondary, `${title}${rule}${right}`)];
-    lines.push(...visible.map((row) => renderRow(row, safeWidth, this.theme, this.now())));
+    lines.push(...visible.map((row) => renderRow(row, safeWidth, this.theme, now)));
     const hidden = ordered.length - visible.length;
     if (hidden > 0) lines.push(fg(this.theme, SUBAGENT_UI.theme.tertiary, `+${hidden} more · /subagents`));
-    return lines.map((line) => truncateToWidth(line, safeWidth));
+    this.lines = lines.map((line) => truncateToWidth(line, safeWidth));
+    return this.lines;
   }
 }
 
-export function createSubagentsWidget(rows: SubagentViewRow[], theme: Theme, now: () => number = Date.now): SubagentsWidgetComponent {
-  return new SubagentsWidgetComponent(rows, theme, now);
+export function createSubagentsWidget(rows: SubagentViewRow[], theme: Theme, now: () => number = Date.now, requestRender?: () => void): SubagentsWidgetComponent {
+  return new SubagentsWidgetComponent(rows, theme, now, requestRender);
 }

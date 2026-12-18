@@ -146,7 +146,7 @@ While this session's children are active, errored, persistent-idle, or briefly r
 ✓ scout-docs   result 001-result.md                           4m
 ```
 
-The widget caps visible rows and links to `/subagents` only when jobs are hidden. Its ages show time since the row was updated, not total run time. At narrow widths it gives identity and intervention text priority over age and usage. It hides while the manager is open so the same jobs are never rendered twice, then returns when the manager closes.
+The widget caps visible rows and links to `/subagents` only when jobs are hidden. Within each status group, jobs stay in launch order. The timer shows time in the current state, not time since the last heartbeat. At narrow widths it gives identity and intervention text priority over age and usage. It hides while the manager is open so the same jobs are never rendered twice, then returns when the manager closes.
 
 `/subagents` is the main command. `/subagents view`, `alt+s`, and `ctrl+alt+s` open the same manager. It separates **This session** from **Other sessions / unassigned**; the latter includes jobs without a recorded launch in this session. Header counts cover both sections. This session's completions take priority in the limited history list.
 

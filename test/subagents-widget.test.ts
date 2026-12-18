@@ -45,7 +45,7 @@ test("ambient widget renders one compact routine row without mode chrome", () =>
   assert.match(output, /^─ Subagents ─+ 1 running ─$/m);
   assert.equal(visibleWidth(widget.render(100)[0]!), 100);
   assert.equal(widget.render(100).length, 2);
-  assert.match(output, /scout-auth\s+implementing · Updating widget tests\s+1s/);
+  assert.match(output, /scout-auth\s+implementing · Updating widget tests\s+9s/);
   assert.doesNotMatch(output, /background|tree|details|peek|╰─|⎿/);
 });
 
@@ -83,7 +83,31 @@ test("ambient widget keeps every line within narrow and wide widths", () => {
     assert.ok(widget.render(width).every((line) => visibleWidth(line) <= width), `line exceeded ${width} columns`);
   }
   assert.match(widget.render(44)[0] ?? "", /^─ Subagents ─+ 2 jobs · 2 running ─$/);
-  assert.match(widget.render(120).join("\n"), /\s1s$/m);
+  assert.match(widget.render(120).join("\n"), /\s9s$/m);
+});
+
+test("heartbeat-only updates keep rows steady and narrow widgets skip age redraws", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10_000 });
+  const rows = (a: number, b: number) => toSubagentViewRows([a, b].map((updatedAt, i) => {
+    const child = status(`worker-${i}`);
+    return { ...child, heartbeat: { ...child.heartbeat!, updatedAt, stateSince: 5_000 } };
+  }));
+  let redraws = 0;
+  const widget = createSubagentsWidget(rows(8000, 9000), plainTheme, Date.now, () => redraws++);
+  const original = widget.render(120);
+  assert.match(original[1]!, /5s$/);
+  widget.updateRows(rows(9900, 9500));
+  assert.deepEqual(widget.render(120), original);
+  assert.equal(redraws, 0);
+  widget.render(72);
+  t.mock.timers.tick(3000);
+  assert.equal(redraws, 0);
+  widget.render(120);
+  t.mock.timers.tick(1000);
+  assert.equal(redraws, 1);
+  widget.dispose();
+  t.mock.timers.tick(1000);
+  assert.equal(redraws, 1);
 });
 
 test("ambient widget derives age at render time and reserves color for exceptions", () => {
@@ -103,7 +127,7 @@ test("ambient widget derives age at render time and reserves color for exception
   };
   const widget = createSubagentsWidget(toSubagentViewRows([idle, attention], { now }), theme, () => now);
 
-  assert.match(widget.render(100).join("\n"), /idle\s+1s/);
+  assert.match(widget.render(100).join("\n"), /idle\s+9s/);
   now = 71_000;
   assert.match(widget.render(100).join("\n"), /idle\s+1m/);
   assert.ok(tokens.includes("warning"));

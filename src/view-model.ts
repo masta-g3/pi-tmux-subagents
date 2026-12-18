@@ -185,11 +185,14 @@ export function toSubagentViewRows(statuses: SubagentStatusResult[], options: Su
   });
 }
 
-export function sortSubagentRows(rows: SubagentViewRow[]): SubagentViewRow[] {
+export function sortSubagentRows(rows: SubagentViewRow[], order: "activity" | "launch" = "activity"): SubagentViewRow[] {
   return [...rows].sort((left, right) => {
     const group = GROUP_ORDER.indexOf(left.group) - GROUP_ORDER.indexOf(right.group);
     if (group) return group;
-    return rowUpdatedAt(right.status) - rowUpdatedAt(left.status) || left.id.localeCompare(right.id);
+    const delta = order === "launch"
+      ? left.status.job.createdAt - right.status.job.createdAt
+      : rowUpdatedAt(right.status) - rowUpdatedAt(left.status);
+    return delta || left.id.localeCompare(right.id);
   });
 }
 

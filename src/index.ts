@@ -12,7 +12,7 @@ import { isFreshSessionSummary, readSessionSummaries, SESSION_SUMMARY_STALE_MS, 
 import { loadJobs, resolveJob } from "./state.js";
 import { createSubagentsLibraryView, formatAgentLibraryList } from "./subagents-library-view.js";
 import { createSubagentsView, type SubagentsViewAction } from "./subagents-view.js";
-import { createSubagentsWidget, nextWidgetAgeRefreshMs } from "./subagents-widget.js";
+import { createSubagentsWidget, type SubagentsWidgetComponent } from "./subagents-widget.js";
 import { SUBAGENT_UI } from "./ui-tokens.js";
 import { toSubagentViewRows, type SubagentViewRow } from "./view-model.js";
 import type { AgentScope, SubagentStatusResult, TmuxSubagentJob, TmuxSubagentsRegistry } from "./types.js";
@@ -68,7 +68,6 @@ let setStatus: ((text: string | undefined) => void) | undefined;
 let setWidget: ((rows: SubagentViewRow[] | undefined) => void) | undefined;
 let notify: NonNullable<PiContext["ui"]>["notify"];
 let lastStatusText: string | undefined;
-let lastWidgetText: string | undefined;
 let pollTimer: NodeJS.Timeout | undefined;
 let pollRoot: string | undefined;
 let refreshQueue: Promise<unknown> = Promise.resolve();
@@ -81,9 +80,6 @@ let completionRetentionTimer: NodeJS.Timeout | undefined;
 let summaryCache = new Map<string, SessionSummaryMetadata>();
 let summaryRefreshSequence = 0;
 let summaryExpiryTimer: NodeJS.Timeout | undefined;
-let widgetAgeTimer: NodeJS.Timeout | undefined;
-let widgetRows: SubagentViewRow[] = [];
-let requestWidgetRender: (() => void) | undefined;
 let widgetSuppressionDepth = 0;
 
 function visibleStatuses(now = Date.now()): SubagentStatusResult[] {
@@ -180,53 +176,14 @@ function scheduleSummaryExpiryRefresh(now = Date.now()) {
   summaryExpiryTimer.unref?.();
 }
 
-function clearWidgetAgeTimer() {
-  if (widgetAgeTimer) clearTimeout(widgetAgeTimer);
-  widgetAgeTimer = undefined;
-}
-
-function scheduleWidgetAgeRefresh(now = Date.now()) {
-  clearWidgetAgeTimer();
-  const delay = nextWidgetAgeRefreshMs(widgetRows, now);
-  if (delay === undefined) return;
-  widgetAgeTimer = setTimeout(() => {
-    widgetAgeTimer = undefined;
-    requestWidgetRender?.();
-    scheduleWidgetAgeRefresh();
-  }, delay);
-  widgetAgeTimer.unref?.();
-}
-
-function widgetKey(rows: SubagentViewRow[]): string | undefined {
-  if (!rows.length) return undefined;
-  return JSON.stringify(rows.map((row) => ({
-    id: row.id,
-    group: row.group,
-    glyph: row.glyph,
-    name: row.name,
-    detail: row.detail,
-    updatedAt: row.updatedAt,
-    usage: row.usage,
-    cost: row.cost,
-    resultFile: row.resultFile,
-  })));
-}
-
 function applyParentUi() {
   const rows = toSubagentViewRows(visibleStatuses(), { summaries: summaryCache });
-  const nextWidgetText = widgetSuppressionDepth > 0 ? undefined : widgetKey(rows);
-  widgetRows = rows;
 
   if (lastStatusText !== undefined) {
     setStatus?.(undefined);
     lastStatusText = undefined;
   }
-  if (nextWidgetText !== lastWidgetText) {
-    setWidget?.(nextWidgetText ? rows : undefined);
-    lastWidgetText = nextWidgetText;
-  }
-  if (widgetSuppressionDepth > 0) clearWidgetAgeTimer();
-  else scheduleWidgetAgeRefresh();
+  setWidget?.(!widgetSuppressionDepth && rows.length ? rows : undefined);
 }
 
 function suppressAmbientWidget(): () => void {
@@ -755,18 +712,25 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
     const ui = (ctx as PiContext).ui;
     notify = ui?.notify ? (message, level) => ui.notify?.(message, level) : undefined;
     setStatus = ui?.setStatus ? (text) => ui.setStatus?.(STATUS_KEY, text) : undefined;
+    let widget: SubagentsWidgetComponent | undefined;
+    let mounted: boolean | undefined;
     setWidget = ui?.setWidget ? (rows) => {
+      if (mounted === !!rows) {
+        if (rows) widget?.updateRows(rows);
+        return;
+      }
+      mounted = !!rows;
       if (!rows) {
-        requestWidgetRender = undefined;
+        widget?.dispose();
+        widget = undefined;
         return ui.setWidget?.(STATUS_KEY, undefined);
       }
-      return ui.setWidget?.(STATUS_KEY, (tui: { requestRender?: () => void }, theme: any) => {
-        requestWidgetRender = () => tui.requestRender?.();
-        return createSubagentsWidget(rows, theme);
+      ui.setWidget?.(STATUS_KEY, (tui, theme) => {
+        widget = createSubagentsWidget(rows, theme, Date.now, () => tui.requestRender());
+        return widget;
       }, { placement: "belowEditor" });
     } : undefined;
     lastStatusText = "";
-    lastWidgetText = "";
     sessionJobIds.clear();
     pendingTurns.clear();
     const calls = new Map<string, Record<string, unknown>>();
@@ -806,15 +770,11 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
     setStatus = undefined;
     setWidget = undefined;
     notify = undefined;
-    requestWidgetRender = undefined;
-    widgetRows = [];
     widgetSuppressionDepth = 0;
     lastStatusText = undefined;
-    lastWidgetText = undefined;
     summaryCache = new Map();
     summaryRefreshSequence++;
     clearSummaryExpiryTimer();
-    clearWidgetAgeTimer();
     clearCompletionRetentionTimer();
     retainedCompletions.clear();
     stopStatusPolling();

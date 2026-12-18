@@ -31,15 +31,6 @@ function renderWidget(content: WidgetContent, width = 120, requestRender: () => 
   return content({ requestRender }, { fg: (_token: string, text: string) => text, bg: (_token: string, text: string) => text, bold: (text: string) => text }).render(width);
 }
 
-async function waitForWidget(widgets: WidgetCall[], matcher: (content: string[] | undefined) => boolean) {
-  for (let index = 0; index < 10; index += 1) {
-    const latest = renderWidget(widgets.at(-1)?.[1]);
-    if (matcher(latest)) return latest;
-    await waitImmediate();
-  }
-  return renderWidget(widgets.at(-1)?.[1]);
-}
-
 async function handlersShutdown(handlers: Map<string, Function>) {
   await handlers.get("session_shutdown")?.();
 }
@@ -121,14 +112,18 @@ test("background refresh reports UI failures instead of rejecting unhandled", as
     extension({ on(name: string, handler: Function) { handlers.set(name, handler); }, registerTool(value: any) { tool = value; } } as any);
     await handlers.get("session_start")?.({}, { cwd: root, sessionManager: launchHistory(job.id), ui: {
       setStatus() {},
-      setWidget() { if (failWidget) throw new Error("Widget unavailable"); },
+      setWidget(_key: string, content: WidgetContent) {
+        renderWidget(content, 72, () => { if (failWidget) throw new Error("Widget unavailable"); });
+      },
       notify(message: string) { notices.push(message); },
     } });
     await tool.execute("status", { action: "status", childId: job.id });
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.ok(poll);
     failWidget = true;
-    writeFileSync(join(jobDir, "heartbeat.json"), JSON.stringify({ ...heartbeat, updatedAt: now + 1 }));
+    writeFileSync(join(jobDir, "heartbeat.json"), JSON.stringify({
+      ...heartbeat, updatedAt: now + 1, attention: { kind: "question", message: "Continue?", updatedAt: now + 1 },
+    }));
     poll();
     for (let attempt = 0; attempt < 100 && !notices.length; attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.match(notices.join("\n"), /Subagent.*refresh.*Widget unavailable/);
@@ -256,15 +251,18 @@ test("tmux_subagent summary widget expires stale summaries while idle", async (t
     await handlers.get("session_start")?.({}, { cwd: root, sessionManager: launchHistory(id), ui: { setWidget: (key: string, content: WidgetContent, options?: { placement?: string }) => widgets.push([key, content, options]) } });
 
     await tool.execute("call", { action: "status", childId: id }, undefined, undefined, { cwd: root });
-    const fresh = await waitForWidget(widgets, (content) => /Fresh summary detail/.test(content?.join("\n") ?? ""));
-    assert.match(fresh?.join("\n") ?? "", /Fresh summary detail/);
+    const factory = widgets.at(-1)?.[1];
+    assert.ok(typeof factory === "function");
     let ageRenders = 0;
-    renderWidget(widgets.at(-1)?.[1], 120, () => { ageRenders += 1; });
+    const widget = factory({ requestRender: () => { ageRenders += 1; } }, {});
+    assert.match(widget.render(120).join("\n"), /Fresh summary detail/);
 
+    const mounts = widgets.length;
     t.mock.timers.tick(60_002);
     assert.ok(ageRenders > 0);
-    assert.doesNotMatch(renderWidget(widgets.at(-1)?.[1])?.join("\n") ?? "", /Fresh summary detail/);
-    assert.match(renderWidget(widgets.at(-1)?.[1])?.join("\n") ?? "", /Keep summary fallback/);
+    assert.equal(widgets.length, mounts, "summary changes must not replace the widget");
+    assert.doesNotMatch(widget.render(120).join("\n"), /Fresh summary detail/);
+    assert.match(widget.render(120).join("\n"), /Keep summary fallback/);
     await handlersShutdown(handlers);
     const rendersAfterShutdown = ageRenders;
     t.mock.timers.tick(60_000);
