@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync } from "node:fs";
-import { mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { loadJobs, resolveJob, saveJobs, STOPPED_JOB_LIMIT, upsertJob, updateJob, withStateLock } from "../src/state.js";
+import { loadJobs, resolveJob, saveJobs, STOPPED_JOB_LIMIT, upsertJob, updateJob, withRegistryLock, withStateLock } from "../src/state.js";
 import type { TmuxSubagentJob } from "../src/types.js";
 
 function makeJob(id: string, root: string): TmuxSubagentJob {
@@ -166,6 +166,78 @@ test("state lock releases after a failed mutation", async (t) => {
   t.after(() => rm(root, { recursive: true, force: true }));
   await assert.rejects(() => withStateLock(root, async () => { throw new Error("mutation failed"); }), /mutation failed/);
   await withStateLock(root, async () => {});
+});
+
+/** Runs `body` in a child that SIGKILLs itself just before (odd k) or after (even k) its k-th file-system call. */
+async function killedAtStep(k: number, moduleUrl: string, body: string): Promise<boolean> {
+  const { spawn } = await import("node:child_process");
+  const script = `
+    import fsp from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    let step = 0;
+    const die = () => { process.kill(process.pid, "SIGKILL"); return new Promise(() => {}); };
+    for (const name of ["mkdir", "symlink", "readdir", "stat", "lstat", "realpath", "rename", "rm", "rmdir", "unlink", "writeFile"]) {
+      const real = fsp[name];
+      fsp[name] = async (...args) => {
+        if (++step === ${k}) return die();
+        const result = await real(...args);
+        if (++step === ${k}) return die();
+        return result;
+      };
+    }
+    syncBuiltinESMExports();
+    const lock = await import(${JSON.stringify(moduleUrl)});
+    ${body}
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "inherit" });
+  const [code, signal] = await new Promise<[number | null, string | null]>((resolve) => child.on("exit", (...args) => resolve(args)));
+  if (signal !== "SIGKILL") assert.equal(code, 0);
+  return signal === "SIGKILL";
+}
+
+for (const name of ["withStateLock", "withRegistryLock"] as const) {
+  test(`${name}: a process killed at any step never blocks the next writer`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pi-tmux-lock-kill-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const take = name === "withStateLock" ? withStateLock : withRegistryLock;
+    const moduleUrl = new URL("../src/state.js", import.meta.url).href;
+    let k = 1;
+    // Each kill also leaves the next child a dead lock to take over, or none.
+    while (await killedAtStep(k, moduleUrl, `await lock.${name}(${JSON.stringify(root)}, async () => {});`)) {
+      if (k % 2) await take(root, async () => {});
+      k += 1;
+    }
+    assert.ok(k > 10, `only ${k} steps`);
+    await take(root, async () => {});
+  });
+}
+
+test("registry lock waits for an older build's ownerless directory and never replaces it", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-tmux-registry-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const lock = join(root, "registry.lock");
+  await mkdir(lock);
+  await utimes(lock, new Date(0), new Date(0));
+  let entered = false;
+  const waiting = withRegistryLock(root, async () => { entered = true; });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(entered, false);
+  await rm(lock, { recursive: true });
+  await waiting;
+  assert.equal(entered, true);
+  assert.deepEqual(await readdir(root), []);
+});
+
+test("registry lock release leaves another holder's lock alone", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-tmux-registry-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const lock = join(root, "registry.lock");
+  await withRegistryLock(root, async () => {
+    await rm(lock);
+    await mkdir(lock);
+  });
+  assert.equal((await stat(lock)).isDirectory(), true);
+  assert.deepEqual(await readdir(root), ["registry.lock"]);
 });
 
 test("resolveJob accepts exact ids and unique prefixes", async () => {

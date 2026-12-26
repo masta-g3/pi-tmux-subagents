@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { withRegistryLock } from "./state.js";
 import type { TmuxSubagentJob } from "./types.js";
 
 export interface AgentHubMirrorContext {
@@ -108,26 +109,6 @@ function createMirroredRow(job: TmuxSubagentJob, mirror: AgentHubMirrorContext):
     taskPreview: job.taskPreview,
     resultPath: job.resultPath,
   };
-}
-
-async function withRegistryLock<T>(hubDir: string, fn: () => Promise<T>): Promise<T> {
-  const lockDir = join(hubDir, "registry.lock");
-  const started = Date.now();
-  while (true) {
-    try {
-      await mkdir(lockDir);
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (Date.now() - started > 5000) throw new Error(`Timed out waiting for pi-agent-hub registry lock: ${lockDir}`);
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    await rm(lockDir, { recursive: true, force: true });
-  }
 }
 
 async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
