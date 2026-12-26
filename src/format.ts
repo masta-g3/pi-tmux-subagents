@@ -192,22 +192,25 @@ export function formatUserStatus(status: SubagentStatusResult): string {
 
   if (status.status === "error") {
     if (status.job.error) lines.push(`   error: ${status.job.error}`);
-    lines.push(`   inspect result → ${resultBasename(status)}`);
   } else if ((status.status === "waiting" || status.status === "stopped") && hasResult(status)) {
     lines.push(`   ✓ result ready → ${resultBasename(status)}`);
   }
+  const action = status.status === "running" ? status.heartbeat?.activity?.current : undefined;
+  if (action) lines.push(`   now: ${[action.tool, action.detail].filter(Boolean).join(" ")}`);
   return lines.join("\n");
 }
 
 export function formatAgentStatus(status: SubagentStatusResult): string {
   const lines = formatUserStatus(status).split("\n");
-  if ((status.status === "waiting" || status.status === "stopped" || status.status === "error") && hasResult(status)) {
+  lines.push(`   childId: ${status.job.id}`);
+  // A failed turn saves no result, so any result file here belongs to an earlier turn.
+  if ((status.status === "waiting" || status.status === "stopped") && hasResult(status)) {
     const path = resultFilePath(status);
     lines.push(`   read: ${path}`);
     lines.push(`   next: read({ path: ${JSON.stringify(path)}, limit: 2000 })`);
   }
   if (status.status === "stopped" && status.job.sessionFile && status.job.sessionId && status.job.resolvedModel && status.job.resolvedThinking) {
-    lines.push(`   follow-up: use action: "resume", childId: "${status.job.id}" and a new message`);
+    lines.push(`   follow-up: use action: "resume" and a new message`);
   }
   if (status.status === "waiting" && status.job.autoStopOnComplete === false && !status.job.idleTimeoutMs) {
     lines.push("   cleanup: persistent child is idle; stop when done");

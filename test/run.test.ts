@@ -563,7 +563,7 @@ test("waitForAnySubagent includes an idle child that owes a turn after send", as
   const status = await waitForAnySubagent(root, tmux, {
     intervalMs: 1,
     timeoutMs: 1000,
-    pendingTurns: new Map([[sent.id, 1]]),
+    pendingTurns: new Map([[sent.id, { afterTurnIndex: 1 }]]),
     onUpdate() {
       updates += 1;
       if (updates === 2) turns(sent, 2);

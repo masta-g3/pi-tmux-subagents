@@ -48,6 +48,12 @@ export function renderToolResult(result: { content?: Array<{ type?: string; text
   return new Text(result.content?.filter((item) => item.type === "text").map((item) => item.text ?? "").join("\n") ?? "", 0, 0);
 }
 
+export function renderNotice(message: { details?: { children: unknown[] } }, expanded: boolean, theme: ThemeLike): Container {
+  const container = new Container();
+  for (const details of message.details?.children ?? []) container.addChild(renderToolResult({ details }, { expanded, isPartial: false }, theme));
+  return container;
+}
+
 export function renderStatus(status: SubagentStatusResult, theme: ThemeLike): Text {
   const color = STATUS_COLOR[status.status];
   const lines = formatUserStatus(status).split("\n").map((line, index) => colorStatusLine(line, index, status, color, theme));
@@ -82,7 +88,6 @@ function colorStatusLine(line: string, index: number, status: SubagentStatusResu
   if (index === 0) return theme.fg("muted", line);
   if (index === 1) return line.replace(/^ (\S+) (.+)$/, (_match, glyph: string, rest: string) => ` ${theme.fg(color, glyph)} ${theme.fg("muted", rest)}`);
   if (line.startsWith("   ✓")) return line.replace("✓", theme.fg("success", "✓")).replace(/→ (.+)$/, (_match, file: string) => `→ ${theme.fg("mdCode", file)}`);
-  if (line.startsWith("   inspect result")) return line.replace(/→ (.+)$/, (_match, file: string) => `→ ${theme.fg("mdCode", file)}`);
   if (line.startsWith("   error:")) return colorMetadataLine(line, theme);
   if (line.startsWith("   ⎿")) return line.replace("⎿", theme.fg("muted", "⎿")).replace(/(Done|Ready|Running|Starting|Stopped|Error)$/, (text) => theme.fg(color, text));
   if (line.trim() === "Task:" || line.trim() === "Pane preview:") return `      ${theme.fg("muted", line.trim())}`;

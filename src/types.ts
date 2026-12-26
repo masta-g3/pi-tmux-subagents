@@ -70,6 +70,8 @@ export interface TmuxSubagentJob {
   autoStopOnComplete?: boolean;
   idleTimeoutMs?: number;
   autoStopped?: boolean;
+  /** Pi session that receives a notice when a turn of this child ends. */
+  notifySession?: string;
   allowNestedSubagents?: boolean;
   nestedAgentAllowlist?: string[];
   maxNestedDepth?: number;
@@ -106,6 +108,7 @@ export interface TmuxSubagentHeartbeat {
   /** True while retries/continuations still belong to one logical user run. */
   runActive?: boolean;
   attention?: TmuxSubagentAttention;
+  activity?: { current: { tool: string; detail?: string; at: number } };
 }
 
 export interface TmuxSubagentTurn {

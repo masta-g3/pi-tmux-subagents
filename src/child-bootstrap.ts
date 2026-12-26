@@ -245,6 +245,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
     }
     if (state === "running") seenRunning = true;
     const now = Date.now();
+    const current = [...runningActions.values()].at(-1);
     const data: TmuxSubagentHeartbeat = {
       jobId,
       executionId,
@@ -260,6 +261,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
       runActive,
       attention,
       idleSince,
+      activity: current && { current },
     };
     const hubData = interrupted && state === "error" ? { ...data, state: "waiting" as const, message: undefined } : data;
     const hubDir = process.env.PI_AGENT_HUB_DIR;

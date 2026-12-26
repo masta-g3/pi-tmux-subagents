@@ -25,23 +25,48 @@ export interface LaunchSubagentInput {
   allowNestedSubagents?: boolean;
   nestedAgentAllowlist?: string[];
   maxNestedDepth?: number;
+  notifySession?: string;
   tmux?: TmuxExecutor;
 }
 
-export interface WaitOptions {
+/** A turn the parent still expects from a child. */
+export interface PendingTurn {
+  /** Last turn index that existed when the work was sent. */
+  afterTurnIndex?: number;
+  /** `stateSince` of the failure the child was in when the work was sent; that failure is not the answer. */
+  failedSince?: number;
+}
+
+/** The child failed or stopped before it completed the expected turn. */
+export class SubagentTurnError extends Error {
+  constructor(readonly status: SubagentStatusResult) {
+    super(status.status === "error"
+      ? `Subagent failed: ${status.job.error ?? "unknown error"}: ${status.job.id}`
+      : `Subagent stopped before completing the requested turn: ${status.job.id}`);
+  }
+}
+
+export function turnState(status: SubagentStatusResult, { afterTurnIndex, failedSince }: PendingTurn = {}): "pending" | "done" | "failed" {
+  if (status.status === "error") return failedSince !== undefined && status.heartbeat?.stateSince === failedSince ? "pending" : "failed";
+  if (status.status !== "waiting" && status.status !== "stopped") return "pending";
+  if (afterTurnIndex === undefined || (status.latestTurn?.index ?? 0) > afterTurnIndex) return "done";
+  return status.status === "stopped" ? "failed" : "pending";
+}
+
+export interface WaitOptions extends PendingTurn {
   signal?: AbortSignal;
   onUpdate?: (status: SubagentStatusResult) => void;
   intervalMs?: number;
   timeoutMs?: number;
-  afterTurnIndex?: number;
   executionId?: string;
   cancelOnAbort?: boolean;
 }
 
-export interface WaitAnyOptions extends Omit<WaitOptions, "afterTurnIndex" | "executionId"> {
+export interface WaitAnyOptions extends Omit<WaitOptions, keyof PendingTurn | "executionId" | "onUpdate"> {
+  onUpdate?: (statuses: SubagentStatusResult[]) => void;
   jobFilter?: (job: TmuxSubagentJob) => boolean;
-  /** Idle children that still owe a turn after a send, keyed by job ID with the last turn index already seen. */
-  pendingTurns?: ReadonlyMap<string, number>;
+  /** Children that still owe a turn, by job ID. An idle or failed child is watched only when listed here. */
+  pendingTurns?: ReadonlyMap<string, PendingTurn>;
 }
 
 function childBootstrapPath(): string {
@@ -124,6 +149,7 @@ export async function launchSubagent(input: LaunchSubagentInput): Promise<TmuxSu
     allowNestedSubagents: input.allowNestedSubagents || undefined,
     nestedAgentAllowlist: input.allowNestedSubagents ? input.nestedAgentAllowlist ?? [] : undefined,
     maxNestedDepth: input.allowNestedSubagents ? input.maxNestedDepth ?? 2 : undefined,
+    notifySession: input.notifySession,
   };
 
   const systemPromptAppend = boundedSystemPromptAppend(process.env[SYSTEM_PROMPT_APPEND_ENV]);
@@ -211,7 +237,7 @@ async function verifySavedSession(job: TmuxSubagentJob): Promise<void> {
   } finally { await file.close(); }
 }
 
-export async function resumeSubagent(root: string, id: string, message: string, tmux: TmuxExecutor = execTmux): Promise<TmuxSubagentJob> {
+export async function resumeSubagent(root: string, id: string, message: string, tmux: TmuxExecutor = execTmux, sessionId?: string): Promise<TmuxSubagentJob> {
   if (!message.trim()) throw new Error("Resume requires a nonblank message.");
   const initial = await resolveJob(root, id);
   await verifySavedSession(initial);
@@ -228,6 +254,8 @@ export async function resumeSubagent(root: string, id: string, message: string, 
     if (await sessionIsLive(tmux, current.tmuxSession)) throw new Error("Child is still live; use send instead of resume.");
     const job: TmuxSubagentJob = {
       ...current, executionId, launchPending: true, status: "starting", autoStopped: undefined, error: undefined,
+      // Notices follow the child to the session that resumes it.
+      notifySession: current.notifySession && (sessionId ?? current.notifySession),
       parentId: mirror?.parentId ?? process.env.PI_TMUX_SUBAGENTS_JOB_ID ?? process.env.PI_TMUX_SUBAGENTS_PARENT_ID,
       hubDir: mirror?.hubDir, depth: Number.parseInt(process.env.PI_SUBAGENT_DEPTH ?? "0", 10) + 1, updatedAt: Date.now(),
     };
@@ -498,19 +526,14 @@ export async function waitForSubagent(
     if (options.timeoutMs !== undefined && Date.now() - started > options.timeoutMs) throw new Error(`Timed out waiting for subagent ${id}`);
     const status = await getSubagentStatus(root, id, tmux);
     options.onUpdate?.(status);
-    const turnComplete = (options.afterTurnIndex === undefined || (status.latestTurn?.index ?? 0) > options.afterTurnIndex)
-      && (options.executionId === undefined || status.latestTurn?.executionId === options.executionId);
-    if (options.executionId !== undefined) {
-      if (status.job.executionId !== options.executionId && !(status.status === "stopped" && status.job.executionId === undefined)) {
-        throw new Error(`Subagent execution changed while waiting: ${id}`);
-      }
-      if (status.status === "stopped" && !turnComplete) throw new Error(`Subagent stopped before completing the requested turn: ${id}`);
+    if (options.executionId !== undefined && status.job.executionId !== options.executionId
+      && !(status.status === "stopped" && status.job.executionId === undefined)) {
+      throw new Error(`Subagent execution changed while waiting: ${id}`);
     }
-    if (["stopped", "error"].includes(status.status)) {
-      if (options.afterTurnIndex !== undefined && !turnComplete) throw new Error(`Subagent stopped before completing the requested turn: ${id}`);
-      return status;
-    }
-    if (status.status === "waiting" && turnComplete) return status;
+    const state = turnState(status, options);
+    // Without an expected turn, the child's current state is the answer, failed or not.
+    if (state === "failed" && options.afterTurnIndex !== undefined) throw new SubagentTurnError(status);
+    if (state !== "pending") return status;
     await sleep(intervalMs);
   }
 }
@@ -535,16 +558,15 @@ export async function waitForAnySubagent(
     if (options.timeoutMs !== undefined && Date.now() - started > options.timeoutMs) throw new Error("Timed out waiting for a tmux subagent to complete");
 
     const statuses = await getSubagentStatuses(root, candidates.map(job => job.id), tmux);
-    for (const result of statuses) {
+    const current = statuses.map((result) => {
       if (result.status === "rejected") throw result.reason;
-      const status = result.value;
-      options.onUpdate?.(status);
-      const seen = options.pendingTurns?.get(status.job.id);
-      if (seen !== undefined && (status.latestTurn?.index ?? 0) <= seen) {
-        if (["stopped", "error"].includes(status.status)) throw new Error(`Subagent stopped before completing the requested turn: ${status.job.id}`);
-        if (status.status === "waiting") continue;
-      }
-      if (status.status !== "starting" && status.status !== "running") return status;
+      return result.value;
+    });
+    options.onUpdate?.(current);
+    for (const status of current) {
+      const state = turnState(status, options.pendingTurns?.get(status.job.id));
+      if (state === "failed") throw new SubagentTurnError(status);
+      if (state === "done") return status;
     }
     await sleep(intervalMs);
   }

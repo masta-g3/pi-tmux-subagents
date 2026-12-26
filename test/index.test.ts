@@ -1050,14 +1050,16 @@ for (const failedWait of [false, true]) test(`reload restores pending send resul
   let tool: any;
   try {
     extension({ on(name: string, handler: Function) { handlers.set(name, handler); }, registerTool(value: any) { tool = value; } } as any);
-    await handlers.get("session_start")?.({}, { cwd: root, sessionManager: { getEntries: () => [
+    const reload = () => handlers.get("session_start")?.({}, { cwd: root, sessionManager: { getEntries: () => [
       { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "send-call", name: "tmux_subagent", arguments: { action: "send", childId: id, message: "Execute", wait: failedWait } }] } },
       { type: "message", message: { role: "toolResult", toolName: "tmux_subagent", toolCallId: "send-call", isError: failedWait, details: { job, pendingTurn: 1 } } },
     ] } });
+    await reload();
     writeFileSync(join(dir, "turns", "turns.json"), JSON.stringify({ version: 1, turns: [{ index: 1, status: "waiting", startedAt: 1, completedAt: 2, resultPath: turnPath }] }));
     const stale = await tool.execute("stale", { action: "wait", childId: id, timeoutMs: 1000 }, undefined, undefined, { cwd: root });
     assert.equal(stale.isError, true);
     assert.match(stale.content[0].text, /stopped before completing the requested turn/);
+    await reload();
     writeFileSync(join(dir, "turns", "turns.json"), JSON.stringify({ version: 1, turns: [{ index: 2, status: "waiting", startedAt: 1, completedAt: 2, resultPath: turnPath }] }));
     await tool.execute("status", { action: "status", childId: id }, undefined, undefined, { cwd: root });
     const result = await tool.execute("wait", { action: "wait", timeoutMs: 1000 }, undefined, undefined, { cwd: root });
@@ -1119,10 +1121,10 @@ test("tmux_subagent wait returns the child result inline", async () => {
     assert.match(render(result, true), /READY FOR REFLECT/);
     const status = await tool.execute("status", { action: "status", childId: id });
     assert.doesNotMatch(render(status, true), /Findings: none/);
-    writeFileSync(turnPath, "text ".repeat(900) + "Long reply end");
+    writeFileSync(turnPath, `${"text ".repeat(1000)}Long reply middle ${"text ".repeat(1000)}`);
     const long = await tool.execute("long", { action: "wait", childId: id, timeoutMs: 1000 });
-    assert.doesNotMatch(long.content[0].text, /Long reply end/);
-    assert.match(render(long, true), /Long reply end/);
+    assert.doesNotMatch(long.content[0].text, /Long reply middle/);
+    assert.match(render(long, true).replace(/\s+/g, " "), /Long reply middle/);
   } finally {
     restorePiEnv();
   }

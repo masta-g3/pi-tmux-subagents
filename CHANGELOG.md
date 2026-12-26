@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Launch with `notify: true` to be woken with the child's reply when it finishes, fails or asks a question, instead of waiting or polling.
+- `wait` in the same message as `send` or `resume` returns the new turn, not the previous reply, and `wait` without a `childId` includes the child just messaged.
+- A failed child reports its reason, once. An old failure no longer blocks later waits or answers a new message.
+- `wait` shows live progress, including the child's current tool. Inline replies hold 8,000 characters and keep the start and end when longer.
 - `send` to a running child no longer fails. It queues the message as a follow-up by default; pass `deliverAs: "steer"` to redirect the current work. A run that handles queued follow-ups saves every answer in its turn result.
 - Agent Hub heartbeats carry the child's workflow position, step lens and tool calls, so Hub can show what a workflow subagent is doing.
 

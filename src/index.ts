@@ -3,11 +3,11 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { discoverAgents, findAgent } from "./agents.js";
-import { formatAgentStatus } from "./format.js";
-import { renderToolCall, renderToolResult } from "./render.js";
+import { formatAgentStatus, formatUserStatusList } from "./format.js";
+import { renderNotice, renderToolCall, renderToolResult } from "./render.js";
 import { STATUS_KEY } from "./names.js";
 import { stateRoot } from "./paths.js";
-import { DEFAULT_IDLE_TIMEOUT_MS, type DeliverAs, cancelSubagent, getSubagentStatus, getSubagentStatuses, readSubagentResult, resumeSubagent, launchSubagent, sendSubagentAttentionReply, sendSubagentMessage, waitForAnySubagent, waitForSubagent } from "./run.js";
+import { DEFAULT_IDLE_TIMEOUT_MS, type DeliverAs, type PendingTurn, SubagentTurnError, cancelSubagent, getSubagentStatus, getSubagentStatuses, readSubagentResult, resumeSubagent, launchSubagent, sendSubagentAttentionReply, sendSubagentMessage, turnState, waitForAnySubagent, waitForSubagent } from "./run.js";
 import { isFreshSessionSummary, readSessionSummaries, SESSION_SUMMARY_STALE_MS, type SessionSummaryMetadata } from "./session-summary.js";
 import { loadJobs, resolveJob } from "./state.js";
 import { createSubagentsLibraryView, formatAgentLibraryList } from "./subagents-library-view.js";
@@ -27,6 +27,7 @@ type ToolParams = {
   wait?: boolean;
   timeoutMs?: number;
   background?: boolean;
+  notify?: boolean;
   includeStopped?: boolean;
   limit?: number;
   offset?: number;
@@ -45,7 +46,8 @@ type ToolParams = {
 type PiContext = {
   cwd: string;
   mode?: string;
-  sessionManager?: Pick<ExtensionContext["sessionManager"], "getEntries">;
+  isIdle?: () => boolean;
+  sessionManager?: Pick<ExtensionContext["sessionManager"], "getEntries" | "getSessionId">;
   ui?: {
     theme?: { fg?: (token: any, text: string) => string; bg?: (token: any, text: string) => string; bold?: (text: string) => string };
     setStatus?: (key: string, text: string | undefined) => void;
@@ -62,8 +64,13 @@ const RECENT_STOPPED_STATUS_LIMIT = 5;
 const PACKAGE_NAME = "pi-tmux-subagents";
 const activeJobs = new Map<string, SubagentStatusResult>();
 const sessionJobIds = new Set<string>();
-// A child sent a message without waiting can still look idle; wait-for-any watches it until its next turn arrives.
-const pendingTurns = new Map<string, number>();
+// Turns this session still expects. A child just sent a message can look idle or failed until it starts working.
+type TrackedTurn = PendingTurn & { /** `updatedAt` of the question already reported in a notice. */ askedAt?: number };
+const pendingTurns = new Map<string, TrackedTurn>();
+// Launches, sends and resumes in progress. Pi runs the tool calls of one message in parallel, so wait lets these finish first.
+const turnStarts = new Set<Promise<unknown>>();
+const NOTICE_TYPE = "tmux-subagent-notice";
+const NOTICE_INTERVAL_MS = 2000;
 let setStatus: ((text: string | undefined) => void) | undefined;
 let setWidget: ((rows: SubagentViewRow[] | undefined) => void) | undefined;
 let notify: NonNullable<PiContext["ui"]>["notify"];
@@ -373,6 +380,7 @@ const TmuxSubagentParams = {
     wait: { type: "boolean", description: "For send/resume, wait for the next completed turn. Default false; use true only when blocked." },
     timeoutMs: { type: "number", description: "Optional timeout for wait or send/resume with wait=true. Choose a useful bounded wait rather than repeated short status/wait loops. Timeout leaves children alive; do not relaunch them." },
     background: { type: "boolean", description: "Return immediately after spawning the tmux child. Default false." },
+    notify: { type: "boolean", description: "Launch in the background (background is implied) and get one notice with the reply, failure reason or question. Covers later send and resume turns too. Default false." },
     includeStopped: { type: "boolean", default: false, description: "For action=status without childId, include stopped historical jobs in paginated results. Default false includes only the 5 most recently stopped jobs." },
     limit: { type: "integer", minimum: 1, maximum: 50, default: 20, description: "Maximum jobs per status page (default 20, hard cap 50). Ignored with childId." },
     offset: { type: "integer", minimum: 0, default: 0, description: "Jobs to skip for the next status page. Ignored with childId. Pages reflect current registry order." },
@@ -411,25 +419,47 @@ function formatChildGetHint(status: SubagentStatusResult): string {
   ].filter(Boolean).join("\n");
 }
 
-const INLINE_RESULT_MAX_CHARS = 4000;
+const INLINE_RESULT_MAX_CHARS = 8000;
 
 const CHAT_REPLY_MAX_CHARS = 32_000;
 
-async function turnResult(root: string, status: SubagentStatusResult) {
+function startTurn<T>(start: () => Promise<T>): Promise<T> {
+  const started = start();
+  turnStarts.add(started);
+  const settle = () => { turnStarts.delete(started); };
+  started.then(settle, settle);
+  return started;
+}
+
+/** Long replies keep both ends: findings tend to come first and the final label last. */
+function inlineReply(answer: string, path: string | undefined): string {
+  if (answer.length <= INLINE_RESULT_MAX_CHARS) return answer;
+  const half = INLINE_RESULT_MAX_CHARS / 2;
+  return `${answer.slice(0, half)}\n\n[${answer.length - 2 * half} characters omitted; full reply: ${path}]\n\n${answer.slice(-half)}`;
+}
+
+async function turnReport(root: string, status: SubagentStatusResult, pending?: PendingTurn) {
+  if (turnState(status, pending) === "failed") {
+    // Any saved result belongs to an earlier turn; do not point the parent at it.
+    const card = formatAgentStatus({ ...status, resultPath: undefined, latestTurn: undefined });
+    return { content: status.status === "error" ? card : `${card}\n   Subagent stopped before completing the requested turn.`, details: status };
+  }
   const card = formatAgentStatus(status);
-  const isError = status.status === "error";
-  const answer = ["waiting", "stopped", "error"].includes(status.status) && statusResultPath(status)
+  const path = statusResultPath(status);
+  const answer = (status.status === "waiting" || status.status === "stopped") && path
     ? (await readSubagentResult(root, status.job.id, status))?.trim() : undefined;
-  if (!answer) return text(card, status, isError);
-  const seen = pendingTurns.get(status.job.id);
-  if (seen !== undefined && (status.latestTurn?.index ?? 0) > seen) pendingTurns.delete(status.job.id);
+  if (!answer) return { content: card, details: status };
   // Snapshot only the completed turn for chat replay, independently of the model's limit.
   const replyText = answer.length > CHAT_REPLY_MAX_CHARS
-    ? `${answer.slice(0, CHAT_REPLY_MAX_CHARS)}\n\n[truncated; full reply: ${statusResultPath(status)}]` : answer;
-  const details = { ...status, replyText };
-  if (answer.length > INLINE_RESULT_MAX_CHARS) return text(`${card}\n\n${answer.slice(0, INLINE_RESULT_MAX_CHARS)}\n[truncated; read the full result at the path above]`, details, isError);
+    ? `${answer.slice(0, CHAT_REPLY_MAX_CHARS)}\n\n[truncated; full reply: ${path}]` : answer;
   const lines = card.split("\n").filter((line) => !/^   (read|next): /.test(line));
-  return text(`${lines.join("\n")}\n\n${answer}`, details, isError);
+  return { content: `${lines.join("\n")}\n\n${inlineReply(answer, path)}`, details: { ...status, replyText } };
+}
+
+async function turnResult(root: string, status: SubagentStatusResult) {
+  const { content, details } = await turnReport(root, status);
+  if (turnState(status, pendingTurns.get(status.job.id)) !== "pending") pendingTurns.delete(status.job.id);
+  return text(content, details, status.status === "error");
 }
 
 function hasSavedSession(job: TmuxSubagentJob): boolean {
@@ -708,6 +738,76 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
     return;
   }
 
+  let noticeTimer: NodeJS.Timeout | undefined;
+  let noticesHeld = false;
+
+  // Only a session that outlives its turn can be woken. A nested child's turn end is its final report.
+  const noticeSession = (ctx: PiContext | undefined): string | undefined =>
+    (ctx?.mode === "tui" || ctx?.mode === "rpc") && currentDepth() === 0 ? ctx.sessionManager?.getSessionId() : undefined;
+
+  async function deliverNotices(ctx: PiContext, session: string): Promise<void> {
+    const ready = () => !noticesHeld && Boolean(ctx.isIdle?.());
+    if (!pendingTurns.size || !ready()) return;
+    const root = stateRoot();
+    const generation = refreshGeneration;
+    const expected = new Map(pendingTurns);
+    const registry = await loadJobs(root);
+    const ids = registry.jobs.filter((job) => expected.has(job.id) && job.notifySession === session).map((job) => job.id);
+    const statuses = (await getSubagentStatuses(root, ids, undefined, { registry })).map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+    const isOver = (status: SubagentStatusResult) => turnState(status, expected.get(status.job.id)) !== "pending";
+    const news = statuses.filter((status) => isOver(status)
+      || (status.heartbeat?.attention && status.heartbeat.attention.updatedAt !== expected.get(status.job.id)!.askedAt));
+    const reports = await Promise.all(news.map((status) => turnReport(root, status, expected.get(status.job.id))));
+    // Reading took time: a new run or message may have changed what this session expects.
+    if (!news.length || generation !== refreshGeneration || !ready() || news.some(({ job }) => pendingTurns.get(job.id) !== expected.get(job.id))) return;
+
+    const sections = news.map((status, index) => {
+      if (isOver(status)) {
+        pendingTurns.delete(status.job.id);
+        return reports[index]!.content;
+      }
+      const question = status.heartbeat!.attention!;
+      pendingTurns.set(status.job.id, { ...expected.get(status.job.id), askedAt: question.updatedAt });
+      return `${reports[index]!.content}\n   question: ${question.message}\n   answer with action: "send"`;
+    });
+    const running = statuses.filter((status) => !news.includes(status)).map(({ job }) => jobDisplayName(job));
+    if (running.length) sections.push(`Still running: ${running.join(", ")}`);
+    news.forEach(trackStatus);
+    pi.sendMessage({
+      customType: NOTICE_TYPE,
+      content: `Automatic subagent notice, not a user message.\n\n${sections.join("\n\n")}`,
+      display: true,
+      details: { children: reports.map((report) => report.details) },
+    }, { triggerTurn: true, deliverAs: "followUp" });
+  }
+
+  function startNotices(ctx: PiContext) {
+    clearInterval(noticeTimer);
+    const session = noticeSession(ctx);
+    if (!session) return;
+    let checking = false;
+    let failing = false;
+    noticeTimer = setInterval(async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        await deliverNotices(ctx, session);
+        failing = false;
+      } catch (error) {
+        if (!failing) notify?.(`Could not check subagents; retrying: ${error instanceof Error ? error.message : String(error)}`, "error");
+        failing = true;
+      } finally {
+        checking = false;
+      }
+    }, NOTICE_INTERVAL_MS);
+    noticeTimer.unref?.();
+  }
+
+  pi.registerMessageRenderer?.(NOTICE_TYPE, (message, { expanded }, theme) => renderNotice(message as { details?: { children: unknown[] } }, expanded, theme));
+
   pi.on("session_start", async (_event, ctx) => {
     const ui = (ctx as PiContext).ui;
     notify = ui?.notify ? (message, level) => ui.notify?.(message, level) : undefined;
@@ -735,6 +835,13 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
     pendingTurns.clear();
     const calls = new Map<string, Record<string, unknown>>();
     for (const entry of ctx.sessionManager?.getEntries() ?? []) {
+      if (entry.type === "custom_message" && entry.customType === NOTICE_TYPE) {
+        for (const status of (entry.details as { children: SubagentStatusResult[] }).children) {
+          const pending = pendingTurns.get(status.job.id);
+          if (pending && turnState(status, pending) === "pending") pending.askedAt = status.heartbeat?.attention?.updatedAt;
+          else pendingTurns.delete(status.job.id);
+        }
+      }
       if (entry.type !== "message") continue;
       const message = entry.message;
       if (message.role === "assistant") {
@@ -744,12 +851,13 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
       } else if (message.role === "toolResult" && message.toolName === "tmux_subagent") {
         const call = calls.get(message.toolCallId);
         if (!call) continue;
-        const details = message.details as ((TmuxSubagentJob | SubagentStatusResult) & { pendingTurn?: number }) | undefined;
+        const details = message.details as ((TmuxSubagentJob | SubagentStatusResult) & { pendingTurn?: number; failedSince?: number }) | undefined;
         const job = details && ("job" in details ? details.job : details);
-        if (!job?.id || (message.isError && details?.pendingTurn === undefined)) continue;
+        const waited = call.action === "wait" || Boolean(call.wait) || (!call.action && !call.background && !call.notify);
+        if (!job?.id || (message.isError && details?.pendingTurn === undefined && !waited)) continue;
         if ((!call.action && call.agent && call.task) || call.action === "resume" || call.action === "send") sessionJobIds.add(job.id);
-        if (details?.pendingTurn !== undefined) pendingTurns.set(job.id, details.pendingTurn);
-        else if (call.action === "stop" || call.action === "cancel" || call.action === "wait" || call.wait || (!call.action && !call.background)) pendingTurns.delete(job.id);
+        if (details?.pendingTurn !== undefined) pendingTurns.set(job.id, { afterTurnIndex: details.pendingTurn, failedSince: details.failedSince });
+        else if (waited || call.action === "stop" || call.action === "cancel") pendingTurns.delete(job.id);
       }
     }
     if (sessionJobIds.size) {
@@ -760,9 +868,15 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
       await refreshSubagentSnapshot(root, "parent");
     }
     refreshParentStatus();
+    startNotices(ctx as PiContext);
   });
+  // After Esc the user has control; a finished child must not restart the agent until its next run.
+  pi.on("agent_settled", (event) => { noticesHeld = Boolean((event as { aborted?: boolean }).aborted); });
+  pi.on("agent_start", () => { noticesHeld = false; });
   pi.on("session_shutdown", async () => {
     refreshGeneration += 1;
+    clearInterval(noticeTimer);
+    noticesHeld = false;
     activeViewDispose?.();
     activeViewDispose = undefined;
     setStatus?.(undefined);
@@ -798,7 +912,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "tmux_subagent",
     label: "tmux subagent",
-    description: "Launch and manage Markdown-defined subagents as tmux-backed Pi sessions. For iterative work set autoStopOnComplete: false, send follow-ups, then stop. Resume a stopped child explicitly with a message when saved session metadata exists. Prefer background work; when blocked use one bounded wait instead of repeated status/wait calls. Timeout is not a reason to relaunch. Use short agent-prefixed labels for parallel children.",
+    description: "Launch and manage Markdown-defined subagents as tmux-backed Pi sessions. Prefer background work. With notify: true, do other work, or end your turn after telling the user what is still running: a notice with the reply wakes you, so do not wait or poll. Without it, use one bounded wait when blocked instead of repeated status/wait calls. For iterative work set autoStopOnComplete: false, send follow-ups, then stop. Use short agent-prefixed labels for parallel children.",
     parameters: TmuxSubagentParams,
     renderCall: renderToolCall,
     renderResult: renderToolResult,
@@ -872,63 +986,83 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
         return reply(formatAgentStatus(status), status);
       }
 
-      const failedWaitReply = (error: unknown, id: string | undefined) => {
+      const pendingDetails = (id: string) => {
+        const pending = pendingTurns.get(id);
+        return pending && { pendingTurn: pending.afterTurnIndex, failedSince: pending.failedSince };
+      };
+
+      const failedWaitReply = async (error: unknown, id: string | undefined) => {
+        if (error instanceof SubagentTurnError) {
+          trackStatus(error.status);
+          const report = await turnReport(root, error.status, pendingTurns.get(error.status.job.id));
+          pendingTurns.delete(error.status.job.id);
+          return reply(report.content, report.details, true);
+        }
         const ids = [...pendingTurns.keys()].filter(key => key === id || (id && key.startsWith(id)));
         const job = ids.length === 1 ? activeJobs.get(ids[0]!)?.job : undefined;
-        const details = job ? { job, pendingTurn: pendingTurns.get(job.id) } : undefined;
-        return reply(formatTimeoutHint(error, id), details, true);
+        return reply(formatTimeoutHint(error, id), job && { job, ...pendingDetails(job.id) }, true);
       };
+
+      const session = noticeSession(ctx);
+      const nextStep = (job: TmuxSubagentJob) => session && job.notifySession === session
+        ? "You will be notified when it finishes, fails or asks a question." : "Use wait for its next turn.";
+      const showProgress = onUpdate && ((status: SubagentStatusResult) => {
+        trackStatus(status);
+        onUpdate(text(formatAgentStatus(status), status));
+      });
 
       const resumeDenied = (job: TmuxSubagentJob) => inNestedSession && (!nestedCanAccessJob(job, nestedPolicy.childId) || !nestedPolicy.allowlist.includes(job.agentName) || nestedPolicy.depth + 1 > maxNestedDepth());
       const resumeDeniedReply = () => reply("Nested children may resume only their own allowed jobs within the depth limit.", undefined, true);
 
-      const resumeChild = async (saved: TmuxSubagentJob, message: string) => {
-        const before = await getSubagentStatus(root, saved.id);
-        const job = await resumeSubagent(root, before.job.id, message);
-        sessionJobIds.add(job.id);
-        trackJob(job);
-        pendingTurns.set(job.id, before.latestTurn?.index ?? 0);
-        if (!params.wait) return reply(`Resumed ${jobDisplayName(job)} as ${job.id}\nstate: starting`, { ...job, pendingTurn: before.latestTurn?.index ?? 0 });
-        const status = await waitForSubagent(root,job.id,undefined,{signal,timeoutMs:params.timeoutMs,afterTurnIndex:before.latestTurn?.index ?? 0,executionId:job.executionId,cancelOnAbort:false});
-        trackStatus(status);
-        return await turnResult(root, status);
-      };
-
       // send and resume each accept a child in either state: a stopped child with a saved session resumes, a live one receives the message.
-      const sendChild = async (before: SubagentStatusResult, message: string) => {
-        if (inNestedSession && !nestedCanAccessJob(before.job, nestedPolicy.childId)) return reply(`Nested child sessions can only manage jobs they launched.`, undefined, true);
-        if (before.status === "stopped") {
-          if (!hasSavedSession(before.job)) return reply(formatStoppedSendHint(before), before, true);
-          return resumeDenied(before.job) ? resumeDeniedReply() : resumeChild(before.job, message);
-        }
-        const queued = before.status === "running" && !before.heartbeat?.attention;
-        const deliverAs = params.deliverAs ?? "followUp";
-        let status = before.heartbeat?.attention ? await sendSubagentAttentionReply(root, before.job.id, message) : await sendSubagentMessage(root, before.job.id, message, undefined, deliverAs);
-        sessionJobIds.add(before.job.id);
-        pendingTurns.set(before.job.id, before.latestTurn?.index ?? 0);
-        trackStatus(status);
-        if (params.wait) {
-          status = await waitForSubagent(root, before.job.id, undefined, { signal, timeoutMs: params.timeoutMs, afterTurnIndex: before.latestTurn?.index ?? 0, cancelOnAbort: false });
-        }
-        trackStatus(status);
-        if (params.wait) return await turnResult(root, status);
+      const messageChild = async (id: string, message: string) => {
+        const started = await startTurn(async () => {
+          // Reading live status can update the registry, so check ownership first.
+          if (params.action === "resume" && resumeDenied(await resolveJob(root, id))) return { refused: resumeDeniedReply() };
+          const before = await getSubagentStatus(root, id);
+          if (inNestedSession && !nestedCanAccessJob(before.job, nestedPolicy.childId)) return { refused: reply(`Nested child sessions can only manage jobs they launched.`, undefined, true) };
+          const pending: PendingTurn = { afterTurnIndex: before.latestTurn?.index ?? 0 };
+          const unread = pendingTurns.has(before.job.id) && turnState(before, pendingTurns.get(before.job.id)) === "done"
+            ? ` Unread earlier reply: ${statusResultPath(before)}.` : "";
+          const expectTurn = (status: SubagentStatusResult) => {
+            sessionJobIds.add(status.job.id);
+            pendingTurns.set(status.job.id, pending);
+            trackStatus(status);
+          };
+          if (before.status === "stopped") {
+            if (!hasSavedSession(before.job)) return { refused: reply(formatStoppedSendHint(before), before, true) };
+            if (resumeDenied(before.job)) return { refused: resumeDeniedReply() };
+            const job = await resumeSubagent(root, before.job.id, message, undefined, session);
+            expectTurn({ job, status: job.status });
+            return { job, pending, executionId: job.executionId, details: job, text: `Resumed ${jobDisplayName(job)} as ${job.id}.${unread}` };
+          }
+          if (before.status === "error") pending.failedSince = before.heartbeat?.stateSince;
+          const deliverAs = params.deliverAs ?? "followUp";
+          const status = before.heartbeat?.attention
+            ? await sendSubagentAttentionReply(root, before.job.id, message)
+            : await sendSubagentMessage(root, before.job.id, message, undefined, deliverAs);
+          expectTurn(status);
+          const name = jobDisplayName(before.job);
+          return { job: before.job, pending, executionId: undefined, details: status, text: before.status !== "running" || before.heartbeat?.attention
+            ? `Sent to ${name}.${unread}` : `${deliverAs === "steer" ? "Steered" : "Queued for"} ${name} while it works.` };
+        });
+        if (started.refused) return started.refused;
+        const { job, pending, executionId } = started;
         // Without wait the latest result is the previous turn; do not point the parent at it.
-        return reply(queued
-          ? `${deliverAs === "steer" ? "Steered" : "Queued for"} ${jobDisplayName(before.job)} while it works. Use wait for its next turn.`
-          : `Sent to ${jobDisplayName(before.job)}. Use wait for its next turn.`, { ...status, pendingTurn: before.latestTurn?.index ?? 0 }, status.status === "error");
+        if (!params.wait) return reply(`${started.text} ${nextStep(job)}`, { ...started.details, ...pendingDetails(job.id) });
+        const status = await waitForSubagent(root, job.id, undefined, { ...pending, executionId, signal, timeoutMs: params.timeoutMs, onUpdate: showProgress, cancelOnAbort: false });
+        trackStatus(status);
+        return turnResult(root, status);
       };
 
       if (params.action === "resume") {
         const id = params.childId ?? params.id;
         if (!id) return reply("Missing childId for resume.", undefined, true);
         if (!params.message?.trim()) return reply("Resume requires a nonblank message.", undefined, true);
-        const launchOnly: (keyof ToolParams)[] = ["agent","task","label","cwd","model","agentScope","background","autoStopOnComplete","idleTimeoutMs","allowNestedSubagents","nestedAgentAllowlist","maxNestedDepth"];
+        const launchOnly: (keyof ToolParams)[] = ["agent","task","label","cwd","model","agentScope","background","notify","autoStopOnComplete","idleTimeoutMs","allowNestedSubagents","nestedAgentAllowlist","maxNestedDepth"];
         if (launchOnly.some(key => params[key] !== undefined)) return reply("Resume does not accept launch-only overrides; it uses the saved child configuration.", undefined, true);
         try {
-          const saved = await resolveJob(root, id);
-          if (resumeDenied(saved)) return resumeDeniedReply();
-          const before = await getSubagentStatus(root, saved.id);
-          return before.status === "stopped" ? await resumeChild(saved, params.message) : await sendChild(before, params.message);
+          return await messageChild(id, params.message);
         } catch (error) { return failedWaitReply(error, id); }
       }
 
@@ -937,7 +1071,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
         if (!id) return reply("Missing childId for send action.", undefined, true);
         if (!params.message) return reply("Missing message for send action.", undefined, true);
         try {
-          return await sendChild(await getSubagentStatus(root, id), params.message);
+          return await messageChild(id, params.message);
         } catch (error) {
           return failedWaitReply(error, id);
         }
@@ -945,17 +1079,19 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
 
       if (params.action === "wait") {
         const id = params.childId ?? params.id;
+        await Promise.allSettled(turnStarts);
         try {
           let status;
           if (id) {
             const before = await getSubagentStatus(root, id);
             if (inNestedSession && !nestedCanAccessJob(before.job, nestedPolicy.childId)) return reply(`Nested child sessions can only manage jobs they launched.`, undefined, true);
-            status = await waitForSubagent(root, before.job.id, undefined, { signal, timeoutMs: params.timeoutMs, afterTurnIndex: pendingTurns.get(before.job.id), cancelOnAbort: false });
+            status = await waitForSubagent(root, before.job.id, undefined, { ...pendingTurns.get(before.job.id), signal, timeoutMs: params.timeoutMs, onUpdate: showProgress, cancelOnAbort: false });
           } else {
             status = await waitForAnySubagent(root, undefined, {
               signal,
               timeoutMs: params.timeoutMs,
               cancelOnAbort: false,
+              onUpdate: onUpdate && ((statuses) => onUpdate(text(formatUserStatusList(statuses), { statuses }))),
               // Only this session's children; the shared registry also holds other sessions' and stale jobs.
               jobFilter: inNestedSession ? (job) => nestedCanAccessJob(job, nestedPolicy.childId) : (job) => sessionJobIds.has(job.id),
               pendingTurns,
@@ -995,38 +1131,41 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
         return reply(`Agent ${agent.name} cannot launch at subagent depth ${nestedPolicy.depth}; maxDepth is ${agent.maxDepth}.`, undefined, true);
       }
 
+      if (params.notify && !session) return reply("notify is unavailable here because this session ends with its turn. Use background: true and wait instead.", undefined, true);
+
+      const background = Boolean(params.background || params.notify);
       const autoStopOnComplete = resolveAutoStopOnComplete(params.autoStopOnComplete);
       const modelOverride = params.model?.trim();
-      const job = await launchSubagent({
-        stateRoot: root,
-        cwd,
-        agent: modelOverride ? { ...agent, model: modelOverride } : agent,
-        task: params.task,
-        background: params.background ?? false,
-        autoStopOnComplete,
-        idleTimeoutMs: params.idleTimeoutMs,
-        allowNestedSubagents: params.allowNestedSubagents && !nestedLaunch,
-        nestedAgentAllowlist: params.nestedAgentAllowlist,
-        maxNestedDepth: params.maxNestedDepth,
-        displayName: normalizeDisplayName(params.label),
+      const task = params.task;
+      const job = await startTurn(async () => {
+        const launched = await launchSubagent({
+          stateRoot: root,
+          cwd,
+          agent: modelOverride ? { ...agent, model: modelOverride } : agent,
+          task,
+          background,
+          autoStopOnComplete,
+          idleTimeoutMs: params.idleTimeoutMs,
+          allowNestedSubagents: params.allowNestedSubagents && !nestedLaunch,
+          nestedAgentAllowlist: params.nestedAgentAllowlist,
+          maxNestedDepth: params.maxNestedDepth,
+          displayName: normalizeDisplayName(params.label),
+          notifySession: params.notify ? session : undefined,
+        });
+        sessionJobIds.add(launched.id);
+        pendingTurns.set(launched.id, { afterTurnIndex: 0 });
+        trackJob(launched);
+        return launched;
       });
-      sessionJobIds.add(job.id);
-      pendingTurns.set(job.id, 0);
-      trackJob(job);
-      if (params.background) {
+      if (background) {
         return reply([
           `Launched ${jobDisplayName(job)}${job.displayName ? ` (${job.agentName})` : ""} as ${job.id}`,
           `state: ${job.status}`,
+          ...(params.notify ? [nextStep(job)] : []),
         ].join("\n"), { ...job, pendingTurn: 0 });
       }
 
-      const final = await waitForSubagent(root, job.id, undefined, {
-        signal,
-        onUpdate: onUpdate ? (status) => {
-          trackStatus(status);
-          onUpdate(text(formatAgentStatus(status), status));
-        } : undefined,
-      });
+      const final = await waitForSubagent(root, job.id, undefined, { signal, onUpdate: showProgress });
       trackStatus(final);
       return turnResult(root, final);
     },
