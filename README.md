@@ -36,7 +36,7 @@ The package ships with four built-in agents:
 
 - `scout` — fast read-only codebase recon, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
 - `supervisor` — runs and monitors long-running jobs, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
-- `worker` — focused implementation agent, pinned to `openai-codex/gpt-5.6-sol`.
+- `worker` — focused implementation agent, pinned to `openai-codex/gpt-6.3-astra`.
 - `delegate` — lightweight general helper that inherits the parent model.
 
 Subagent final answers are captured automatically into the control-plane result files; agents only need `edit`/`write` tools when their task should modify or create project files.
@@ -59,7 +59,7 @@ Example:
 ---
 name: scout
 description: Fast codebase recon
-model: openai-codex/gpt-5.6-sol
+model: openai-codex/gpt-6.3-astra
 thinking: low
 tools: read, bash
 systemPromptMode: replace
@@ -70,7 +70,7 @@ inheritSkills: false
 You are a focused scouting agent. Report findings clearly and stop.
 ```
 
-`thinking` accepts `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. The launcher passes the selected value explicitly with `--thinking`, including `off`. A recognized thinking suffix on `model`, such as `openai-codex/gpt-5.6-sol:high`, takes precedence over the separate `thinking` field; the suffix is removed from the model argument and passed as the thinking level. An unrecognized suffix remains part of the model name.
+`thinking` accepts `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. The launcher passes the selected value explicitly with `--thinking`, including `off`. A recognized thinking suffix on `model`, such as `openai-codex/gpt-6.3-astra:high`, takes precedence over the separate `thinking` field; the suffix is removed from the model argument and passed as the thinking level. An unrecognized suffix remains part of the model name.
 
 ## Tool usage
 
@@ -79,7 +79,7 @@ tmux_subagent({ action: "list" })
 tmux_subagent({ action: "get", agent: "scout" })
 tmux_subagent({ agent: "scout", task: "Inspect auth flow", label: "scout-auth", background: true })
 tmux_subagent({ agent: "scout", task: "Inspect auth flow", label: "scout-auth", notify: true }) // background; a notice with the reply wakes this session
-tmux_subagent({ agent: "scout", task: "Inspect auth flow", model: "openai-codex/gpt-5.6-sol" }) // one-launch model override
+tmux_subagent({ agent: "scout", task: "Inspect auth flow", model: "openai-codex/gpt-6.3-astra" }) // one-launch model override
 tmux_subagent({ agent: "code-critic", task: "Review these files", label: "code-critic-api" }) // auto-stops after clean completion by default
 tmux_subagent({ agent: "scout", task: "Inspect auth and await follow-up", autoStopOnComplete: false }) // 15-minute idle expiry
 tmux_subagent({ agent: "scout", task: "Keep open until stopped", autoStopOnComplete: false, idleTimeoutMs: 0 })
