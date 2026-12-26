@@ -10,6 +10,7 @@
 - `wait` shows live progress, including the child's current tool. Inline replies hold 8,000 characters and keep the start and end when longer.
 - `send` to a running child no longer fails. It queues the message as a follow-up by default; pass `deliverAs: "steer"` to redirect the current work. A run that handles queued follow-ups saves every answer in its turn result.
 - Agent Hub heartbeats carry the child's workflow position, step lens and tool calls, so Hub can show what a workflow subagent is doing.
+- A crash while updating Agent Hub's registry no longer leaves a lock that blocks Hub, and releasing the lock can no longer delete another process's. Restart running Pi sessions after updating.
 
 ## 0.2.0 - 2026-08-05
 
