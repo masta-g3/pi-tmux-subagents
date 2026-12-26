@@ -78,6 +78,7 @@ function displayName(status: SubagentStatusResult): string {
 }
 
 function presentationFor(status: SubagentStatusResult): { glyph: string; label: string; title: string } {
+  if (status.job.failed) return STATUS_PRESENTATION.error;
   if (status.autoStopped) return STATUS_PRESENTATION.waiting;
   if (status.heartbeat?.attention && status.status !== "stopped" && status.status !== "error") return { glyph: "✸", label: "needs input", title: "Needs input" };
   return status.status === "waiting" && status.job.autoStopOnComplete === false
@@ -190,7 +191,7 @@ export function formatUserStatus(status: SubagentStatusResult): string {
     ` ${presentation.glyph} ${parts.join(" · ")}`,
   ];
 
-  if (status.status === "error") {
+  if (status.status === "error" || status.job.failed) {
     if (status.job.error) lines.push(`   error: ${status.job.error}`);
   } else if ((status.status === "waiting" || status.status === "stopped") && hasResult(status)) {
     lines.push(`   ✓ result ready → ${resultBasename(status)}`);
@@ -204,7 +205,7 @@ export function formatAgentStatus(status: SubagentStatusResult): string {
   const lines = formatUserStatus(status).split("\n");
   lines.push(`   childId: ${status.job.id}`);
   // A failed turn saves no result, so any result file here belongs to an earlier turn.
-  if ((status.status === "waiting" || status.status === "stopped") && hasResult(status)) {
+  if ((status.status === "waiting" || status.status === "stopped") && !status.job.failed && hasResult(status)) {
     const path = resultFilePath(status);
     lines.push(`   read: ${path}`);
     lines.push(`   next: read({ path: ${JSON.stringify(path)}, limit: 2000 })`);
@@ -247,7 +248,7 @@ export function formatStatus(status: SubagentStatusResult): string {
     `   output: ${resultFilePath(status)}`,
   );
   if (status.autoStopped) {
-    lines.push("   auto-stopped after completion");
+    lines.push(status.job.failed ? "   closed after it failed" : "   auto-stopped after completion");
   } else {
     lines.push(`   stop: tmux_subagent({ action: "stop", childId: "${status.job.id}" })`);
   }

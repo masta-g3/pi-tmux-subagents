@@ -4,8 +4,9 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { DEFAULT_IDLE_TIMEOUT_MS, cancelSubagent, finalizeStoppedSubagents, getSubagentStatus, hasOpenDescendants, launchSubagent, sendSubagentAttentionReply, sendSubagentMessage, waitForAnySubagent, waitForSubagent } from "../src/run.js";
+import { DEFAULT_IDLE_TIMEOUT_MS, cancelSubagent, finalizeStoppedSubagents, getSubagentStatus, hasOpenDescendants, launchSubagent, sendSubagentAttentionReply, sendSubagentMessage, turnState, waitForAnySubagent, waitForSubagent } from "../src/run.js";
 import { SYSTEM_PROMPT_APPEND_ENV } from "../src/names.js";
+import { formatAgentStatus } from "../src/format.js";
 import { loadJobs } from "../src/state.js";
 import type { AgentConfig } from "../src/types.js";
 import type { TmuxExecutor } from "../src/tmux.js";
@@ -195,6 +196,19 @@ test("finalizeStoppedSubagents only finalizes requested jobs and preserves autom
   const raced = (await loadJobs(root)).jobs.find((job) => job.id === second.id);
   assert.equal(raced?.status, "stopped");
   assert.equal(raced?.autoStopped, true);
+}));
+
+test("a child that closed after a failed run still reports the failure, and an earlier answer never stands in for it", async () => withNoAgentHub(async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-tmux-failed-close-test-"));
+  const tmux: TmuxExecutor = async () => ({ stdout: "", stderr: "" });
+  const job = await launchSubagent({ stateRoot: root, cwd: root, agent, task: "Fail", background: true, tmux });
+  await finalizeStoppedSubagents(root, [job], true, "usage limit");
+  const status = await getSubagentStatus(root, job.id, tmux);
+  assert.equal(status.status, "stopped");
+  assert.equal(turnState(status), "failed");
+  assert.match(formatAgentStatus({ ...status, resultPath: "/tmp/earlier.md" }), /error[\s\S]*usage limit/u);
+  assert.doesNotMatch(formatAgentStatus({ ...status, resultPath: "/tmp/earlier.md" }), /result ready|earlier\.md/u);
+  await assert.rejects(waitForSubagent(root, job.id, tmux, { afterTurnIndex: 0 }), /failed: usage limit/u);
 }));
 
 for (const initiallyWaiting of [false, true]) {

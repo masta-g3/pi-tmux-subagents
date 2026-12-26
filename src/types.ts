@@ -70,6 +70,8 @@ export interface TmuxSubagentJob {
   autoStopOnComplete?: boolean;
   idleTimeoutMs?: number;
   autoStopped?: boolean;
+  /** It closed itself after a failed run; `error` holds the reason. */
+  failed?: boolean;
   /** Pi session that receives a notice when a turn of this child ends. */
   notifySession?: string;
   allowNestedSubagents?: boolean;

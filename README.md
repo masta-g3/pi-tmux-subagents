@@ -96,15 +96,15 @@ tmux_subagent({ action: "stop", childId: "abc123" }) // or action: "cancel"
 
 New children close themselves without a parent status query, even if the parent exits or reloads. Completion waits until automatic retries, compaction, and queued follow-ups finish and results are saved.
 
-| Launch options | Lifetime after successful completion |
-| --- | --- |
-| Default | Close automatically |
-| `autoStopOnComplete: false` | Stay open for follow-up; close after 15 continuously idle minutes |
-| `autoStopOnComplete: false, idleTimeoutMs: 0` | Stay open until explicitly stopped |
+| Launch options | After successful completion | After a failed run |
+| --- | --- | --- |
+| Default | Close automatically | Close after 15 idle minutes |
+| `autoStopOnComplete: false` | Stay open for follow-up; close after 15 continuously idle minutes | The same |
+| `idleTimeoutMs: 0` | Close automatically, or with `autoStopOnComplete: false` stay open until explicitly stopped | Stay open until explicitly stopped |
 
-Set a positive integer `idleTimeoutMs` at launch to change the reusable child's idle window in milliseconds. It does not delay one-shot closure. New work cancels the idle deadline; the next successful completion starts a fresh window. Child reload preserves the deadline.
+Set a positive integer `idleTimeoutMs` at launch to change that idle window in milliseconds. It does not delay one-shot closure. New work cancels the idle deadline; the next completion or failure starts a fresh window. Child reload preserves the deadline of a completed child; a failed child that is reloaded stays open.
 
-Running and input-waiting children stay open. Failed or aborted runs and result-write failures also keep a child open. A finished child also stays open while any nested worker session remains open. Automatic closure never stops those workers. Explicit `action: "stop"` cascades through the child's descendants.
+Running and input-waiting children stay open. A failed run, such as a usage limit or an overloaded server, leaves the child open for its idle window so you can look or retry; then it closes, still reports the failure with its reason, and can be resumed. Aborted runs and result-write failures keep a child open. A finished child also stays open while any nested worker session remains open. Automatic closure never stops those workers. Explicit `action: "stop"` cascades through the child's descendants.
 
 Successful closure removes the child's Agent Hub row and heartbeat but keeps its result files. If teardown reports a file or permission error, Pi may exit while stale records remain. Resolve the error, then use `action: "stop"` with the child ID to retry cleanup.
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A child whose run failed closes after its idle window (15 minutes by default) instead of staying open until stopped. It still reports the failure, and `resume` continues it. `idleTimeoutMs: 0` keeps it open. Applies to children launched from now on.
 - Launch with `notify: true` to be woken with the child's reply when it finishes, fails or asks a question, instead of waiting or polling.
 - `wait` in the same message as `send` or `resume` returns the new turn, not the previous reply, and `wait` without a `childId` includes the child just messaged.
 - A failed child reports its reason, once. An old failure no longer blocks later waits or answers a new message.

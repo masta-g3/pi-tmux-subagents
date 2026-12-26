@@ -179,7 +179,7 @@ test("child lifetimes distinguish finite, indefinite, and legacy policies", asyn
   }
 });
 
-test("idle expiry protects active work, input and failures, then resets after success", async (t) => {
+test("idle expiry protects active work, input and interrupts, then resets after success", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-tmux-child-protected-test-"));
   const resultPath = join(root, "jobs", "child-1", "result.md");
   let now = 1_000;
@@ -212,7 +212,7 @@ test("idle expiry protects active work, input and failures, then resets after su
         now += 1_000;
         await tick!();
         assert.equal(shutdowns, 0, "new work cancels the old idle deadline");
-        for (const stopReason of ["error", "aborted"]) {
+        for (const stopReason of ["aborted"]) {
           await handlers.agent_start?.({}, ctx);
           await handlers.agent_end?.({ messages: [{ role: "assistant", stopReason, errorMessage: "Interrupted", content: [] }] }, ctx);
           await handlers.agent_settled?.({}, ctx);
@@ -273,6 +273,48 @@ test("automatic teardown reports finalization failure without claiming removal",
         syncBuiltinESMExports();
       }
     });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+for (const autoStopOnComplete of [true, false]) test(`a failed run closes after its idle window and keeps its reason (autoStopOnComplete: ${autoStopOnComplete})`, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-tmux-child-failed-expiry-test-"));
+  const resultPath = join(root, "jobs", "child-1", "result.md");
+  let now = 1_000;
+  let tick: (() => void) | undefined;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "setInterval", (callback: () => void) => { tick = callback; return undefined; });
+  const job = async () => JSON.parse(await readFile(join(root, "jobs.json"), "utf8")).jobs[0];
+  try {
+    for (const idleTimeoutMs of [100, 0]) {
+      await writeJobRegistry(root, { autoStopOnComplete, idleTimeoutMs });
+      await withChildEnv(root, resultPath, async () => {
+        const handlers = loadBootstrapHandlers();
+        let shutdowns = 0;
+        const ctx = { cwd: root, isIdle: () => true, shutdown() { shutdowns++; }, ui: { notify() {} } };
+        const fail = async () => {
+          await handlers.agent_start?.({}, ctx);
+          await handlers.agent_end?.({ messages: [{ role: "assistant", stopReason: "error", errorMessage: "usage limit", content: [] }] }, ctx);
+          await handlers.agent_settled?.({}, ctx);
+        };
+        await handlers.session_start?.({}, ctx);
+        await fail();
+        now += 99;
+        await tick!();
+        assert.equal(shutdowns, 0, "open for its idle window");
+        await fail();
+        now += 99;
+        await tick!();
+        assert.equal(shutdowns, 0, "a retry starts a fresh window");
+        now += 1;
+        await tick!();
+        assert.equal(shutdowns, idleTimeoutMs ? 1 : 0, "0 keeps it open");
+        await handlers.session_shutdown?.({}, ctx);
+        const saved = await job();
+        assert.deepEqual([saved.status, saved.failed, saved.error], idleTimeoutMs ? ["stopped", true, "usage limit"] : ["running", undefined, undefined]);
+      });
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -447,7 +489,7 @@ test("descendant query errors retry and open descendants defer closure", async (
   }
 });
 
-test("legacy policy-less children and failed runs never close automatically", async () => {
+test("legacy policy-less children never close automatically", async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-tmux-child-legacy-test-"));
   const resultPath = join(root, "jobs", "child-1", "result.md");
   try {

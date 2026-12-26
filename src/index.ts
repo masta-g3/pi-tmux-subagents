@@ -105,7 +105,8 @@ function visibleStatuses(now = Date.now()): SubagentStatusResult[] {
 function hasActiveStatuses(): boolean {
   return visibleStatuses().some(({ status, job }) =>
     status === "starting" || status === "running" ||
-    (status === "waiting" && job.idleTimeoutMs !== undefined && (job.autoStopOnComplete !== false || job.idleTimeoutMs > 0)),
+    (status === "waiting" && job.idleTimeoutMs !== undefined && (job.autoStopOnComplete !== false || job.idleTimeoutMs > 0)) ||
+    (status === "error" && (job.idleTimeoutMs ?? 0) > 0),
   );
 }
 
@@ -388,8 +389,8 @@ const TmuxSubagentParams = {
     id: { type: "string", description: "Alias for childId." },
     agentScope: { type: "string", enum: ["user", "project", "both"], description: "Agent discovery scope. Default user." },
     cwd: { type: "string", description: "Working directory for the child. Defaults to parent cwd." },
-    autoStopOnComplete: { type: "boolean", default: true, description: "Default true. Child closes itself after successful completion. Set false for reusable sessions, which expire after idleTimeoutMs. Running, failed, input-waiting children and parents with open workers stay alive." },
-    idleTimeoutMs: { type: "integer", minimum: 0, default: DEFAULT_IDLE_TIMEOUT_MS, description: "For reusable children, close after this many idle milliseconds following successful completion. Default 900000 (15 minutes); 0 explicitly keeps the child open indefinitely. Does not delay one-shot completion." },
+    autoStopOnComplete: { type: "boolean", default: true, description: "Default true. Child closes itself after successful completion. Set false for reusable sessions, which expire after idleTimeoutMs. Running and input-waiting children and parents with open workers stay alive; a failed child closes after idleTimeoutMs." },
+    idleTimeoutMs: { type: "integer", minimum: 0, default: DEFAULT_IDLE_TIMEOUT_MS, description: "Close a reusable child this many idle milliseconds after it completes, and any child this long after a failed run. Default 900000 (15 minutes); 0 explicitly keeps the child open indefinitely. Does not delay one-shot completion." },
     allowNestedSubagents: { type: "boolean", default: false, description: "Expose tmux_subagent inside the child for explicitly approved nested specialist agents. Default false." },
     nestedAgentAllowlist: { type: "array", items: { type: "string" }, description: "Agent names the child may launch when allowNestedSubagents is true." },
     maxNestedDepth: { type: "number", default: 2, description: "Maximum PI_SUBAGENT_DEPTH allowed for launched nested tmux_subagents. Default 2." },
@@ -442,7 +443,7 @@ async function turnReport(root: string, status: SubagentStatusResult, pending?: 
   if (turnState(status, pending) === "failed") {
     // Any saved result belongs to an earlier turn; do not point the parent at it.
     const card = formatAgentStatus({ ...status, resultPath: undefined, latestTurn: undefined });
-    return { content: status.status === "error" ? card : `${card}\n   Subagent stopped before completing the requested turn.`, details: status };
+    return { content: status.status === "error" || status.job.failed ? card : `${card}\n   Subagent stopped before completing the requested turn.`, details: status };
   }
   const card = formatAgentStatus(status);
   const path = statusResultPath(status);
@@ -459,7 +460,7 @@ async function turnReport(root: string, status: SubagentStatusResult, pending?: 
 async function turnResult(root: string, status: SubagentStatusResult) {
   const { content, details } = await turnReport(root, status);
   if (turnState(status, pendingTurns.get(status.job.id)) !== "pending") pendingTurns.delete(status.job.id);
-  return text(content, details, status.status === "error");
+  return text(content, details, status.status === "error" || Boolean(status.job.failed));
 }
 
 function hasSavedSession(job: TmuxSubagentJob): boolean {

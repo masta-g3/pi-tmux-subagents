@@ -194,6 +194,8 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   let idleSince: number | undefined;
   let lifetimeJob: TmuxSubagentJob | undefined;
   let closing = false;
+  // Why the last run failed, while the child may expire for it. An interrupt or an unsaved result leaves it unset: those stay open.
+  let failure: string | undefined;
   // An Esc interrupt stays an error for the parent's wait, but Hub shows it like an interrupted parent session.
   let interrupted = false;
   // The child's tool calls for Hub's NOW and LOG fields: in progress by call ID, and the latest finished ones.
@@ -219,9 +221,11 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   }
 
   async function maybeClose(ctx: PiContext): Promise<void> {
-    if (closing || !lifetimeJob || lifetimeJob.autoStopped || lifetimeJob.idleTimeoutMs === undefined || currentState !== "waiting" || idleSince === undefined || attention || !ctx.isIdle()) return;
-    const capturedIdleSince = idleSince;
-    const eligible = lifetimeJob.autoStopOnComplete !== false
+    if (closing || !lifetimeJob || lifetimeJob.autoStopped || lifetimeJob.idleTimeoutMs === undefined || attention || !ctx.isIdle()) return;
+    const restingSince = () => currentState === "waiting" ? idleSince : currentState === "error" && failure !== undefined ? stateSince : undefined;
+    const capturedIdleSince = restingSince();
+    if (capturedIdleSince === undefined) return;
+    const eligible = (currentState === "waiting" && lifetimeJob.autoStopOnComplete !== false)
       || (lifetimeJob.idleTimeoutMs > 0 && Date.now() - capturedIdleSince >= lifetimeJob.idleTimeoutMs);
     if (!eligible) return;
 
@@ -232,7 +236,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
       ctx.ui.notify(`Could not check subagent descendants: ${error instanceof Error ? error.message : String(error)}`, "error");
       return;
     }
-    if (descendantsOpen || closing || currentState !== "waiting" || idleSince !== capturedIdleSince || attention || !ctx.isIdle()) return;
+    if (descendantsOpen || closing || restingSince() !== capturedIdleSince || attention || !ctx.isIdle()) return;
     closing = true;
     ctx.shutdown();
   }
@@ -372,6 +376,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
     attention = undefined;
     idleSince = undefined;
     interrupted = false;
+    failure = undefined;
     if (!runActive) {
       if (lifetimeJob?.accountingVersion === 1) {
         settlePersistedUsage(ctx as PiContext);
@@ -448,7 +453,9 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
       runActive = false;
       idleSince = undefined;
       interrupted = last.stopReason === "aborted";
-      await heartbeat("error", ctx, last.errorMessage || `Child run ${last.stopReason}`);
+      const reason = last.errorMessage || `Child run ${last.stopReason}`;
+      if (!interrupted) failure = reason;
+      await heartbeat("error", ctx, reason);
       return;
     }
     try {
@@ -479,7 +486,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
       timer = undefined;
       if (closing) {
         await heartbeatQueue;
-        await finalizeStoppedSubagents(stateRoot, [lifetimeJob!], true);
+        await finalizeStoppedSubagents(stateRoot, [lifetimeJob!], true, failure);
       } else if (lifetimeJob) {
         await heartbeat("shutdown", ctx as PiContext);
       }

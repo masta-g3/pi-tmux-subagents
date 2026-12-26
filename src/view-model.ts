@@ -93,7 +93,7 @@ function resultFile(status: SubagentStatusResult): string | undefined {
 }
 
 function groupFor(status: SubagentStatusResult): SubagentPresentationGroup {
-  if (status.status === "error") return "error";
+  if (status.status === "error" || status.job.failed) return "error";
   if (status.heartbeat?.attention && status.status !== "stopped") return "needsInput";
   if (status.status === "starting" || status.status === "running") return "running";
   if (status.status === "waiting" && status.job.autoStopOnComplete === false) return "idle";
@@ -121,7 +121,7 @@ function stagePrefix(metadata: SessionSummaryMetadata | undefined, now: number):
 }
 
 function detailFor(status: SubagentStatusResult, summaries: Map<string, SessionSummaryMetadata>, now: number): { kind: SubagentDetailKind; text: string } {
-  if (status.status === "error") {
+  if (status.status === "error" || status.job.failed) {
     const error = cleanActivity(status.job.error);
     if (error) return { kind: "error", text: error };
   }

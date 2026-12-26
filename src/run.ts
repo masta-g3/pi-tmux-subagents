@@ -40,7 +40,7 @@ export interface PendingTurn {
 /** The child failed or stopped before it completed the expected turn. */
 export class SubagentTurnError extends Error {
   constructor(readonly status: SubagentStatusResult) {
-    super(status.status === "error"
+    super(status.status === "error" || status.job.failed
       ? `Subagent failed: ${status.job.error ?? "unknown error"}: ${status.job.id}`
       : `Subagent stopped before completing the requested turn: ${status.job.id}`);
   }
@@ -48,6 +48,7 @@ export class SubagentTurnError extends Error {
 
 export function turnState(status: SubagentStatusResult, { afterTurnIndex, failedSince }: PendingTurn = {}): "pending" | "done" | "failed" {
   if (status.status === "error") return failedSince !== undefined && status.heartbeat?.stateSince === failedSince ? "pending" : "failed";
+  if (status.status === "stopped" && status.job.failed) return "failed";
   if (status.status !== "waiting" && status.status !== "stopped") return "pending";
   if (afterTurnIndex === undefined || (status.latestTurn?.index ?? 0) > afterTurnIndex) return "done";
   return status.status === "stopped" ? "failed" : "pending";
@@ -253,7 +254,7 @@ export async function resumeSubagent(root: string, id: string, message: string, 
     if (current.executionId !== initial.executionId || current.launchPending) throw new Error("Child has another pending execution; inspect it or explicitly stop it first.");
     if (await sessionIsLive(tmux, current.tmuxSession)) throw new Error("Child is still live; use send instead of resume.");
     const job: TmuxSubagentJob = {
-      ...current, executionId, launchPending: true, status: "starting", autoStopped: undefined, error: undefined,
+      ...current, executionId, launchPending: true, status: "starting", autoStopped: undefined, failed: undefined, error: undefined,
       // Notices follow the child to the session that resumes it.
       notifySession: current.notifySession && (sessionId ?? current.notifySession),
       parentId: mirror?.parentId ?? process.env.PI_TMUX_SUBAGENTS_JOB_ID ?? process.env.PI_TMUX_SUBAGENTS_PARENT_ID,
@@ -455,6 +456,7 @@ export async function finalizeStoppedSubagents(
   root: string,
   jobs: TmuxSubagentJob[],
   autoStopped = false,
+  failure?: string,
 ): Promise<TmuxSubagentJob[]> {
   if (jobs.length === 0) return [];
   const expected = new Map(jobs.map(job => [job.id, job.executionId]));
@@ -467,7 +469,7 @@ export async function finalizeStoppedSubagents(
         if (!expected.has(job.id) || job.executionId !== expected.get(job.id)) return job;
         const nextAutoStopped = job.autoStopped || autoStopped || undefined;
         if (job.status === "stopped" && job.autoStopped === nextAutoStopped) return job;
-        return { ...job, status: "stopped" as const, autoStopped: nextAutoStopped, updatedAt: stoppedAt };
+        return { ...job, status: "stopped" as const, autoStopped: nextAutoStopped, ...(failure === undefined ? {} : { failed: true, error: failure }), updatedAt: stoppedAt };
       }),
     };
     await saveJobs(root, updatedRegistry);
