@@ -320,6 +320,8 @@ async function availableResult(root: string, id: string): Promise<string | undef
 }
 
 async function observeJob(root: string, job: TmuxSubagentJob, tmux: TmuxExecutor, options: StatusOptions): Promise<SubagentStatusResult> {
+  // Liveness first: a child saves its reply before it closes, so a closed one is never read without it.
+  const exists = job.autoStopped ? false : await sessionExists(tmux, job.tmuxSession);
   const savedHeartbeat = await readHeartbeat(root, job.id);
   const heartbeat = job.executionId && savedHeartbeat?.executionId !== job.executionId ? undefined : savedHeartbeat;
   const turns = await readTurns(root, job.id);
@@ -329,7 +331,6 @@ async function observeJob(root: string, job: TmuxSubagentJob, tmux: TmuxExecutor
   if (usage !== undefined && ![usage.input, usage.output, usage.cost?.total].every(Number.isFinite)) throw new Error(`Invalid usage for subagent ${job.id}`);
   const path = latestTurn?.resultPath ?? await availableResult(root, job.id);
   const result = options.readResults && path ? await readOptional(path) : undefined;
-  const exists = job.autoStopped ? false : await sessionExists(tmux, job.tmuxSession);
   const preview = options.capturePreview && exists ? await capturePane(tmux, job.tmuxSession) : undefined;
   const status = job.autoStopped ? "stopped" : job.launchPending ? "starting" : exists ? effectiveStatus(job, heartbeat) : "stopped";
   const error = status === "error" ? heartbeat?.message ?? job.error : job.error;
@@ -364,14 +365,16 @@ export async function getSubagentStatuses(root: string, ids: string[], tmux: Tmu
     return next;
   }) : await loadJobs(root);
   const byId = new Map(latest.jobs.map(job=>[job.id,job]));
-  return observations.map(result => {
+  return Promise.all(observations.map(async (result): Promise<PromiseSettledResult<SubagentStatusResult>> => {
     if (result.status === "rejected") return result;
     const observed = result.value;
     const job = byId.get(observed.job.id);
     if (!job) return {status:"rejected",reason:new Error(`Unknown job: ${observed.job.id}`)};
     if (job.executionId !== observed.job.executionId) return {status:"fulfilled",value:{job,status:job.status,autoStopped:job.autoStopped || undefined}};
+    // It closed after it was observed, so its reply may be newer than that read.
+    if (job.autoStopped && !observed.autoStopped) return (await Promise.allSettled([observeJob(root,job,tmux,options)]))[0]!;
     return {status:"fulfilled",value:{...observed,job,status:job.autoStopped ? "stopped" : job.status,autoStopped:job.autoStopped || undefined}};
-  });
+  }));
 }
 
 export async function getSubagentStatus(root: string, idOrPrefix: string, tmux: TmuxExecutor = execTmux, options: StatusOptions = {}): Promise<SubagentStatusResult> {

@@ -207,6 +207,20 @@ test("long replies keep their start and end", async () => withSession(async ({ c
   assert.ok(reply.length < 9000);
 }));
 
+test("a background launch notifies unless told not to", async () => withSession(async ({ call, child, start, notices, job }) => {
+  await start();
+  const byDefault = await call({ agent: "scout", task: "Look", label: "default", background: true });
+  const silent = await call({ agent: "scout", task: "Look", label: "silent", background: true, notify: false });
+  assert.match(textOf(byDefault), /You will be notified/);
+  assert.doesNotMatch(textOf(silent), /You will be notified/);
+  assert.deepEqual([job(byDefault.details.id).notifySession, job(silent.details.id).notifySession], ["session-1", undefined]);
+  child(silent.details.id).finish(1, "Silent reply");
+  child(byDefault.details.id).heartbeat("error", { message: "Your credit balance is too low" });
+  await until(() => notices.length === 1);
+  assert.match(notices[0].content, /credit balance is too low/);
+  assert.doesNotMatch(notices[0].content, /Silent reply/);
+}));
+
 test("notify wakes an idle parent once with the report", async () => withSession(async ({ call, child, start, notices, idle, job }) => {
   await start();
   const launched = await call({ agent: "scout", task: "Look", label: "scout-a", notify: true });
@@ -260,5 +274,8 @@ for (const options of [{ mode: "print" }, { nested: true }]) {
     const result = await call({ agent: "scout", task: "Look", notify: true });
     assert.equal(result.isError, true);
     assert.match(textOf(result), /background: true and wait/);
+    const launched = await call({ agent: "scout", task: "Look", background: true });
+    assert.notEqual(launched.isError, true, "a plain background launch still works");
+    assert.doesNotMatch(textOf(launched), /You will be notified/);
   }, options));
 }

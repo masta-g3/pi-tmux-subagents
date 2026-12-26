@@ -381,7 +381,7 @@ const TmuxSubagentParams = {
     wait: { type: "boolean", description: "For send/resume, wait for the next completed turn. Default false; use true only when blocked." },
     timeoutMs: { type: "number", description: "Optional timeout for wait or send/resume with wait=true. Choose a useful bounded wait rather than repeated short status/wait loops. Timeout leaves children alive; do not relaunch them." },
     background: { type: "boolean", description: "Return immediately after spawning the tmux child. Default false." },
-    notify: { type: "boolean", description: "Launch in the background (background is implied) and get one notice with the reply, failure reason or question. Covers later send and resume turns too. Default false." },
+    notify: { type: "boolean", description: "Launch in the background (background is implied) and get one notice with the reply, failure reason or question. Covers later send and resume turns too. Default true for background launches where this session can be woken; false launches without a notice." },
     includeStopped: { type: "boolean", default: false, description: "For action=status without childId, include stopped historical jobs in paginated results. Default false includes only the 5 most recently stopped jobs." },
     limit: { type: "integer", minimum: 1, maximum: 50, default: 20, description: "Maximum jobs per status page (default 20, hard cap 50). Ignored with childId." },
     offset: { type: "integer", minimum: 0, default: 0, description: "Jobs to skip for the next status page. Ignored with childId. Pages reflect current registry order." },
@@ -913,7 +913,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "tmux_subagent",
     label: "tmux subagent",
-    description: "Launch and manage Markdown-defined subagents as tmux-backed Pi sessions. Prefer background work. With notify: true, do other work, or end your turn after telling the user what is still running: a notice with the reply wakes you, so do not wait or poll. Without it, use one bounded wait when blocked instead of repeated status/wait calls. For iterative work set autoStopOnComplete: false, send follow-ups, then stop. Use short agent-prefixed labels for parallel children.",
+    description: "Launch and manage Markdown-defined subagents as tmux-backed Pi sessions. Prefer background work. A background launch notifies you by default: do other work, or end your turn after telling the user what is still running: a notice with the reply wakes you, so do not wait or poll. When the launch result does not promise a notice, use one bounded wait when blocked instead of repeated status/wait calls. For iterative work set autoStopOnComplete: false, send follow-ups, then stop. Use short agent-prefixed labels for parallel children.",
     parameters: TmuxSubagentParams,
     renderCall: renderToolCall,
     renderResult: renderToolResult,
@@ -1135,6 +1135,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
       if (params.notify && !session) return reply("notify is unavailable here because this session ends with its turn. Use background: true and wait instead.", undefined, true);
 
       const background = Boolean(params.background || params.notify);
+      const notifies = Boolean(session && background && params.notify !== false);
       const autoStopOnComplete = resolveAutoStopOnComplete(params.autoStopOnComplete);
       const modelOverride = params.model?.trim();
       const task = params.task;
@@ -1151,7 +1152,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
           nestedAgentAllowlist: params.nestedAgentAllowlist,
           maxNestedDepth: params.maxNestedDepth,
           displayName: normalizeDisplayName(params.label),
-          notifySession: params.notify ? session : undefined,
+          notifySession: notifies ? session : undefined,
         });
         sessionJobIds.add(launched.id);
         pendingTurns.set(launched.id, { afterTurnIndex: 0 });
@@ -1162,7 +1163,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
         return reply([
           `Launched ${jobDisplayName(job)}${job.displayName ? ` (${job.agentName})` : ""} as ${job.id}`,
           `state: ${job.status}`,
-          ...(params.notify ? [nextStep(job)] : []),
+          ...(notifies ? [nextStep(job)] : []),
         ].join("\n"), { ...job, pendingTurn: 0 });
       }
 

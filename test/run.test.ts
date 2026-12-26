@@ -211,6 +211,38 @@ test("a child that closed after a failed run still reports the failure, and an e
   await assert.rejects(waitForSubagent(root, job.id, tmux, { afterTurnIndex: 0 }), /failed: usage limit/u);
 }));
 
+for (const closes of ["before the liveness check", "after it"]) {
+  test(`a child that saves its reply and closes ${closes} is done, not stopped without a reply`, async () => withNoAgentHub(async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-tmux-close-race-test-"));
+    const launchTmux: TmuxExecutor = async () => ({ stdout: "", stderr: "" });
+    const job = await launchSubagent({ stateRoot: root, cwd: root, agent, task: "Race", background: true, tmux: launchTmux });
+    const jobDir = join(root, "jobs", job.id);
+    await writeFile(join(jobDir, "heartbeat.json"), JSON.stringify({ jobId: job.id, executionId: job.executionId, cwd: root, state: "running", stateSince: 2, updatedAt: 3, seenRunning: true }), "utf8");
+    const close = async () => {
+      const resultPath = join(jobDir, "turns", "001-result.md");
+      await mkdir(join(jobDir, "turns"), { recursive: true });
+      await writeFile(resultPath, "The reply", "utf8");
+      await writeFile(join(jobDir, "turns", "turns.json"), JSON.stringify({ version: 1, turns: [{ index: 1, executionId: job.executionId, status: "waiting", startedAt: 1, completedAt: 2, resultPath }] }), "utf8");
+      await finalizeStoppedSubagents(root, [job], true);
+    };
+    let closed = false;
+    const tmux: TmuxExecutor = async (args) => {
+      // The pane is read after the liveness check and before the last registry read.
+      if (!closed && args[0] === (closes === "after it" ? "capture-pane" : "has-session")) {
+        closed = true;
+        await close();
+        if (args[0] === "has-session") throw new Error("can't find session");
+      }
+      return { stdout: "", stderr: "" };
+    };
+    const status = await getSubagentStatus(root, job.id, tmux, { capturePreview: true, readResults: true });
+    assert.equal(closed, true);
+    assert.equal(status.status, "stopped");
+    assert.equal(turnState(status, { afterTurnIndex: 0 }), "done");
+    assert.equal(status.result, "The reply");
+  }));
+}
+
 for (const initiallyWaiting of [false, true]) {
   test(`getSubagentStatus preserves concurrent automatic completion with ${initiallyWaiting ? "unchanged" : "changed"} observed status`, async () => withNoAgentHub(async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-tmux-status-race-test-"));
