@@ -36,7 +36,7 @@ The package ships with four built-in agents:
 
 - `scout` — fast read-only codebase recon, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
 - `supervisor` — runs and monitors long-running jobs, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
-- `worker` — focused implementation agent, pinned to `openai-codex/gpt-6.3-astra`.
+- `worker` — focused implementation agent, pinned to `openai-codex/gpt-6.3-astra` with medium thinking.
 - `delegate` — lightweight general helper that inherits the parent model.
 
 Subagent final answers are captured automatically into the control-plane result files; agents only need `edit`/`write` tools when their task should modify or create project files.
@@ -94,7 +94,13 @@ tmux_subagent({ action: "status", childId: "abc123" })
 tmux_subagent({ action: "stop", childId: "abc123" }) // or action: "cancel"
 ```
 
-New children close themselves without a parent status query, even if the parent exits or reloads. Completion waits until automatic retries, compaction, and queued follow-ups finish and results are saved.
+Use `label` when launching several similar agents so dashboards and status output stay distinguishable. Prefer short labels prefixed with the agent type, such as `worker-auth`, `scout-api` or `code-critic-plan`. Labels are display names only; `agent` still selects the agent definition.
+
+`model` overrides the model for one launch. Put durable changes in the Markdown agent definition or a same-name user/project override.
+
+### When children close
+
+Children close themselves, even if the parent exits or reloads. Completion waits until automatic retries, compaction and queued follow-ups finish and results are saved.
 
 | Launch options | After successful completion | After a failed run |
 | --- | --- | --- |
@@ -102,56 +108,88 @@ New children close themselves without a parent status query, even if the parent 
 | `autoStopOnComplete: false` | Stay open for follow-up; close after 15 continuously idle minutes | The same |
 | `idleTimeoutMs: 0` | Close automatically, or with `autoStopOnComplete: false` stay open until explicitly stopped | Stay open until explicitly stopped |
 
-Set a positive integer `idleTimeoutMs` at launch to change that idle window in milliseconds. It does not delay one-shot closure. New work cancels the idle deadline; the next completion or failure starts a fresh window. Child reload preserves the deadline of a completed child; a failed child that is reloaded stays open.
+Set a positive integer `idleTimeoutMs` at launch to change the idle window in milliseconds. It does not delay one-shot closure. New work cancels the deadline; the next completion or failure starts a fresh window. A child reload preserves the deadline of a completed child; a failed child that is reloaded stays open.
 
-Running and input-waiting children stay open. A failed run, such as a usage limit or an overloaded server, leaves the child open for its idle window so you can look or retry; then it closes, still reports the failure with its reason, and can be resumed. Aborted runs and result-write failures keep a child open. A finished child also stays open while any nested worker session remains open. Automatic closure never stops those workers. Explicit `action: "stop"` cascades through the child's descendants.
+- A failed run, such as a usage limit or an overloaded server, leaves the child open for its idle window so you can look or retry. Then it closes, still reports the failure with its reason, and can be resumed.
+- Running and input-waiting children stay open. So do children whose run was aborted or whose result could not be saved.
+- A finished child stays open while any nested worker session is open. Automatic closure never stops those workers. Explicit `action: "stop"` stops the child and all its descendants.
+- Jobs created before this lifetime policy do not acquire it, even after a child reload. Stop them explicitly.
 
 Successful closure removes the child's Agent Hub row and heartbeat but keeps its result files. If teardown reports a file or permission error, Pi may exit while stale records remain. Resolve the error, then use `action: "stop"` with the child ID to retry cleanup.
 
-Existing jobs do not acquire this lifetime policy, even after a child reload. Stop them explicitly when no longer needed.
+### Follow-ups: send and resume
 
-Persistent children support generic follow-up turns through `action: "send"`. By default `send` returns after pasting the message into the live child; a running child receives it as a queued follow-up that starts when its current task finishes, or with `deliverAs: "steer"` after its current tool calls, to redirect the work in progress. A starting child rejects `send` until it is running. When queued follow-ups run inside one child run, the turn result keeps each finished answer, separated by `---`. `wait` defaults to `false` for both `send` and `resume`. Pass `wait: true` only when blocked and bound it with `timeoutMs`. Multiline messages are bracket-pasted with newlines preserved, then submitted once. When a child invokes Pi's explicit `ask_question` flow, the heartbeat carries first-class attention metadata so `send` can answer that running child without treating all busy children as replyable.
+`send` and `resume` both continue a child in either state: a live child receives the message, and a stopped child with saved session metadata resumes its Pi conversation. Neither waits unless you pass `wait: true`; bound that with `timeoutMs`.
 
-A stopped child can continue its saved Pi conversation with `action: "resume"`. Resume requires a nonblank `message`; there is no implicit resume. It keeps the same child ID, tmux session name, Pi session, and numbered result history, while assigning ownership and optional Hub mirroring to the parent that resumes it. Resume is available only for jobs created with saved session metadata. The extension does not scan legacy Pi sessions or backfill old jobs. Resume reuses the saved exact model, thinking level, agent configuration, system prompt, working directory, and lifecycle settings; it accepts no launch overrides. `send` and `resume` accept a child in either state: `send` to a stopped child with saved session metadata resumes it, and `resume` on a live child sends the message.
+- **Idle child:** the message starts a new turn.
+- **Running child:** the message is queued and starts when the current task finishes. With `deliverAs: "steer"` it arrives after the current tool calls instead, to redirect the work in progress. When queued follow-ups run inside one child run, the turn result keeps each finished answer, separated by `---`.
+- **Starting child:** the message is rejected until the child is running.
+- **Child asking a question** through Pi's `ask_question`: `send` answers it.
+- **Stopped child:** it keeps its child ID, tmux session name, Pi session and numbered results, and the session that resumes it becomes its owner. It reuses the saved model, thinking level, agent configuration, system prompt, working directory and lifecycle settings; `resume` accepts no launch overrides. Jobs without saved session metadata cannot resume. Do not assume a warm provider cache.
 
-A background launch notifies by default: the parent session gets a notice with the reply when the child finishes, fails or asks a question, including on later `send` and `resume` turns. A notice starts a new turn when the parent is idle, and waits until then when it is busy. After you press Esc, notices wait until you start the next turn. A reply that `wait` already returned is not announced again. Pass `notify: false` to launch without one; `notify: true` alone also launches in the background. Notices need an interactive or RPC parent; print-mode sessions and nested children get none and must use `wait`.
+`resume` requires a nonblank message. Multiline messages keep their newlines and are submitted once.
 
-Without a notice, do useful parent-side work after a background launch. If progress is impossible without a result, use one useful bounded `wait` rather than repeated short waits or status loops. Reusable-child defaults are unchanged: set `autoStopOnComplete: false` for a 15-minute idle window, or also set `idleTimeoutMs: 0` to keep the child open until stopped. Use the optional launch-only `model` parameter for ephemeral model selection; durable model changes belong in the Markdown agent definition or a same-name user/project override. `action: "wait"` with `childId` waits for the outstanding turn, or returns the current completed result if no turn is outstanding. Without `childId`, it returns the next unread completion from this session's launched, resumed, or messaged children. Status inspection does not consume replies; reload preserves outstanding turns, including after a wait timeout. Both forms support `timeoutMs`. Foreground launches, `wait`, and `send` or `resume` with `wait: true` include up to 8,000 characters of the child's reply; a longer reply keeps its start and end and names the full file. A failed turn returns the error reason instead of an earlier reply. A timeout leaves the existing child alive for a later status check, follow-up send when idle, or explicit stop; it does not restart, resume, or relaunch the child. Do not assume a resumed process has a warm provider cache.
+### Notices and waiting
 
-Use `label` when launching multiple similar agents so dashboards and status output stay distinguishable. Prefer short labels prefixed with the agent type, such as `worker-auth`, `worker-billing`, `scout-api`, or `code-critic-plan`. Labels are display names only; `agent` still selects the underlying agent definition.
+A background launch notifies by default: the parent session gets a notice with the reply when the child finishes, fails or asks a question, including on later `send` and `resume` turns. A notice starts a new turn when the parent is idle, and waits until then when it is busy. After you press Esc, notices wait until you start the next turn. A reply that `wait` already returned is not announced again.
 
-Global `action: "status"` returns at most 20 jobs by default (`limit`: 1–50), prioritizing saved running/starting states, then waiting, error, and stopped states. Default selection includes only the 5 most recently stopped jobs; `includeStopped: true` makes all history eligible without bypassing the page cap. Use the returned `offset` hint to continue. Pages reflect current registry order, not a frozen snapshot. Each polling batch uses one constant registry snapshot for row selection and observation, then reconciles observed state against current storage; reconciliation and status mutations can require additional registry reads. Only displayed jobs are refreshed, so saved states outside the page may be stale. Normal polls read control metadata only. They do not capture tmux panes or read result bodies. Result bodies are read when a turn-completing tool call returns its reply or when the manager's result disclosure is expanded. If a live child cannot be refreshed, global status still returns the saved state and a warning. A `childId` lookup remains unchanged.
+Pass `notify: false` to launch without a notice; `notify: true` alone also launches in the background. Notices need an interactive or RPC parent. Print-mode sessions and nested children get none and must use `wait`.
 
-`Subagent background refresh stopped` means automatic parent polling has stopped. Resolve the reported error, then use `/subagents refresh` to retry. A child reporting `Subagent heartbeat failed; retrying` could not publish periodic status; it keeps retrying every tick and reports once per failure streak, so treat its displayed status as potentially stale until the error is resolved.
+Without a notice, do useful work in the parent first. If progress is impossible without a result, use one bounded `wait` rather than repeated short waits or status loops:
 
-The user-facing surfaces are split by purpose. Tool cards stay lean and immutable in scrollback: they show one identity line, state, elapsed time, last activity for active children, compact real token/cost usage when Pi reports it, and a short result filename for terminal states. New jobs report lifetime usage for their persisted Pi session, including resumed executions. Legacy jobs retain latest-run accounting. Individual values are labeled `lifetime` or `latest run`; aggregate costs are labeled lifetime, latest-run, mixed, or partial so a mixed page never claims that all usage is lifetime. Full paths, model names, cleanup reminders, attach/stop commands, and pane previews stay in structured details/debug text for agents and inspection. The parent session publishes one compact, width-aware below-editor widget for active, errored, persistent-idle, attention-needed, or briefly retained completed children. Questions and errors sort first and receive semantic color; routine states stay neutral. Fresh Agent Hub `session-metadata/<child-id>.json` can provide compatible `pi-session-summary` fields (`goal`, `status`, `nextStep`, `stage`), with turn/result/task text as fallback. Ages continue updating even after active polling stops. The extension still never generates summaries, calls a model, scrapes panes, or persists raw prompts/output for summaries.
+- With `childId`, `wait` returns the outstanding turn, or the current completed result if no turn is outstanding.
+- Without `childId`, it returns the next unread completion from the children this session launched, resumed or messaged.
+- A timeout leaves the child alive for a later status check, follow-up or stop. It does not restart, resume or relaunch the child.
 
-Each successfully settled child run captures its final assistant message into a numbered result file under `jobs/<id>/turns/`, and `jobs/<id>/result.md` is updated to the latest result for compatibility with existing tooling. This control-plane capture is handled by the child bootstrap and does not require the agent to have project file write access. Terminal tool results keep the rendered card compact, but the model-visible text includes the absolute result path plus a ready-to-use `read({ path, limit: 2000 })` hint; idle children with indefinite or legacy lifetime policies also include a `stop` reminder.
+Reading a child's status does not consume its reply, and a reload preserves outstanding turns.
 
-Nested tmux subagents are disabled by default. Set `allowNestedSubagents: true` plus `nestedAgentAllowlist` to expose `tmux_subagent` inside the child for explicitly requested specialist agents; nested children do not receive nested-launch permission by default. Use `maxNestedDepth` to cap allowed child launch depth. The interactive manager keeps parent lineage available in selected-row details when the job has a `parentId`; full tree rendering is intentionally deferred so attention and errors remain top-level scannable.
+Foreground launches, `wait`, and `send` or `resume` with `wait: true` return up to 8,000 characters of the child's reply. A longer reply keeps its start and end and names the full file. A failed turn returns the error reason instead of an earlier reply.
 
-Foreground runs and explicit status calls render a compact parent-session summary:
+### Status
+
+`action: "status"` with a `childId` checks one child. Without one it lists at most 20 jobs (`limit`: 1–50): running and starting first, then waiting, error and stopped. Only the 5 most recently stopped jobs are included unless you pass `includeStopped: true`, which pages through every job still in the registry (the 500 most recently updated stopped jobs are kept). Use the returned `offset` hint to continue. Pages follow the current registry order, not a frozen snapshot, and saved states outside the page may be stale. If a live child cannot be refreshed, the list shows its saved state and a warning.
+
+- `Subagent background refresh stopped` means automatic parent polling has stopped. Resolve the reported error, then run `/subagents refresh`.
+- `Subagent heartbeat failed; retrying` means a child could not publish its status. It keeps retrying and reports once per failure streak, so treat its displayed status as stale until the error is resolved.
+
+### Results and usage
+
+Each successful run saves its final assistant message as a numbered file under `jobs/<id>/turns/`, and `jobs/<id>/result.md` holds the latest one. The child needs no file write access for this. `action: "status"` with a `childId` gives the parent agent the absolute path and a ready-to-use `read` hint; a shortened inline reply also names the full file.
+
+New jobs report lifetime usage for their Pi session, including resumed runs; older jobs report the latest run only. Values are labeled `lifetime` or `latest run`, and totals that combine both, or lack some jobs, say `mixed` or `partial`.
+
+### Nested subagents
+
+Nested launches are off by default. Set `allowNestedSubagents: true` plus `nestedAgentAllowlist` to give the child `tmux_subagent` for those agents only. Its own children do not receive that permission. `maxNestedDepth` (default 2) caps the launch depth.
+
+## Monitoring
+
+Foreground runs and explicit status calls render a compact card:
 
 ```text
 tmux subagent scout
- ✓ done · 2m39s · 1.1k out · $0.01
+ ✓ done · 2m39s · 1.1k out · $0.01 · lifetime
    ✓ result ready → 001-result.md
 ```
 
-The widget shows children launched by this Pi session, not every job on the machine. Reload restores ownership from recorded launch results, including launches on other branches of the same session. Inspecting or messaging another session's child does not add it to this widget. Cleanly stopped history does not reappear on reload.
+### Widget
 
-While this session's children are active, errored, persistent-idle, or briefly retained after clean auto-stop, the widget appears below the editor:
+While this session's children are active, errored, idle or asking a question, a widget appears below the editor. Children that closed cleanly stay for about 10 seconds.
 
 ```text
-─ Subagents ────── 1 needs input · 1 running · 1 idle · $0.04 ─
+─ Subagents ─ 1 needs input · 1 running · 1 idle · $0.04 lifetime usage ─
 ✸ scout-auth   Choose auth migration path?                  2m
-⟳ worker-ui    testing · Updating widget tests               8s
+⟳ worker-ui    Updating widget tests                         8s
 ✓ scout-docs   result 001-result.md                           4m
 ```
 
-The widget caps visible rows and links to `/subagents` only when jobs are hidden. Within each status group, jobs stay in launch order. The timer shows time in the current state, not time since the last heartbeat. At narrow widths it gives identity and intervention text priority over age and usage. It hides while the manager is open so the same jobs are never rendered twice, then returns when the manager closes.
+It shows children launched by this Pi session, including from other branches of it, not every job on the machine. Inspecting another session's child does not add it; sending to it or resuming it does. A reload restores live children but not cleanly stopped ones.
 
-`/subagents` is the main command. `/subagents view`, `alt+s`, and `ctrl+alt+s` open the same manager. It separates **This session** from **Other sessions / unassigned**; the latter includes jobs without a recorded launch in this session. Header counts cover both sections. This session's completions take priority in the limited history list.
+Questions and errors come first; within each status group, jobs stay in launch order. The timer shows time in the current state. The widget shows up to three rows and links to `/subagents` when more are hidden. At narrow widths the name and activity take priority over age and usage. It hides while the manager is open.
+
+### Manager
+
+`/subagents`, `/subagents view`, `alt+s` and `ctrl+alt+s` open the manager. **This session** lists children this session launched, messaged or resumed; **Other sessions / unassigned** lists the rest. Header counts cover both. Check the heading before acting on a job from another session.
 
 ```text
 Subagents · 1 running · 1 idle
@@ -166,20 +204,23 @@ Other sessions / unassigned
 ↑↓ select · enter show details · s stop · esc close
 ```
 
-Use ↑↓ to select a child. Enter answers a question, sends a new task to an idle child, shows running/error details, or shows a completed result. The footer names the action before you press it. Use `d` for details when Enter offers an answer or task. At narrow widths, activity appears below the list for the selected child.
+| Key | Action |
+| --- | --- |
+| `↑` `↓` | Select a child |
+| `Enter` | Answer a question, send a task to an idle child, show running or error details, or show a completed result. The footer names the action. |
+| `d` | Show details when Enter offers an answer or task |
+| `o` | Show the result path |
+| `a` | Put an attach command in the editor; it does not open the child |
+| `s` | Stop the child, after confirmation |
+| `R` | Refresh now; the manager also refreshes every three seconds |
+| `Esc` | Close |
 
-Details expose secondary action hints: `o` shows the result path, and `a` prepares an attach command in the editor rather than opening the child. `s` stops the selected child after confirmation; `esc` closes the panel. Check the session heading before acting on a job from another session.
-
-The manager refreshes every three seconds and preserves the selected child when rows reorder. `R` refreshes immediately. `/subagents library` is a separate read-only browser of agent definitions.
-
-Result bodies load only when expanded, not during normal refresh. Expanded content is discarded on collapse, close, selection changes, or a new turn/execution.
-
-Related slash commands:
+Commands:
 
 ```text
 /subagents
 /subagents view
-/subagents library
+/subagents library                 read-only browser of agent definitions
 /subagents reply <id> [message]
 /subagents stop <id>
 /subagents attach <id>
@@ -188,6 +229,8 @@ Related slash commands:
 ```
 
 `/subagents attach <id>` prepares `!tmux attach-session -t <session>` in the editor; it does not run an interactive attach inside the Pi TUI.
+
+## State
 
 State is stored in `PI_TMUX_SUBAGENTS_DIR`, or `<PI_CODING_AGENT_DIR>/pi-tmux-subagents` when unset.
 
@@ -198,9 +241,10 @@ The extension is standalone. When launched from a managed `pi-agent-hub` parent 
 The hub heartbeat also carries what the child is working on, in Hub's producer-neutral fields:
 
 - `workflow` and `lens` come from the latest `workflow-runtime` entry in the child's own Pi session, such as a `ticket-runner` running a Rules workflow skill. A positioned entry becomes `workflow` (`steps`, `activeIndex`, `updatedAt`, and optional `ticketId`, `currentStepComplete`, `activity`, `lens`, `activeMode`); an entry without `activeStep` becomes a top-level `lens`. Producer-private run state is never copied.
-- `activity` lists the child's tool calls: the one in progress and up to six finished ones, each a tool name and one short argument, never output. Questions, handoffs and calls made by other tools are not logged. Tool events only update memory; the next heartbeat (every 2 s or on a lifecycle change) publishes them. A child not mirrored to Hub computes none of these fields.
+- `activity` lists the child's tool calls: the one in progress and up to six finished ones, each a tool name and one short argument, never output. Questions, handoffs and calls made by other tools are not logged. Tool events only update memory; the next heartbeat (every 2 s or on a lifecycle change) publishes them.
+- `model` is the child's live model: provider, ID and thinking level.
 
-The internal job heartbeat does not carry these fields.
+These fields go only to Hub's heartbeat, with one exception: the internal job heartbeat always records the current tool and its short argument, so `wait` can show progress.
 
 ## Development
 
