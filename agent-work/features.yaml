@@ -87,3 +87,21 @@
   priority: 2
   created_at: '2026-12-27'
   discovered_from: connectors-001
+- id: tmux-subagents-004
+  status: pending
+  title: Questionnaire notice
+  subtitle: Tell the parent about open questionnaires
+  description: User gets a parent agent that notices when its subagent opens a questionnaire,
+    with a safe way to answer it.
+  priority: 2
+  created_at: '2026-12-27'
+  discovered_from: connectors-003
+- id: tmux-subagents-005
+  status: pending
+  title: Blocked question
+  subtitle: Clear needs input after a block
+  description: User no longer sees needs input for a subagent whose question another
+    extension blocked before it opened.
+  priority: 3
+  created_at: '2026-12-27'
+  discovered_from: connectors-003
