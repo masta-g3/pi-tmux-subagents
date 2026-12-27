@@ -78,3 +78,12 @@
   created_at: '2026-12-27'
   plan_file: agent-work/history/20261226_connectors-001_safer_session_list.md
   completed_at: '2026-12-26'
+- id: tmux-subagents-003
+  status: pending
+  title: Launch row gap
+  subtitle: Keep a starting subagent in Hub
+  description: User still sees a subagent in Hub when Hub refreshes between writing
+    its row and starting its tmux session.
+  priority: 2
+  created_at: '2026-12-27'
+  discovered_from: connectors-001
