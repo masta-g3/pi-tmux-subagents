@@ -74,12 +74,14 @@ You are a focused scouting agent. Report findings clearly and stop.
 
 ## Tool usage
 
+Interactive and RPC launches return immediately by default. Do other work or end your turn: a report wakes you when the child finishes, fails or asks for a decision. For an inline answer, pass `background: false`. Print mode still waits by default.
+
 ```ts
 tmux_subagent({ action: "list" })
 tmux_subagent({ action: "get", agent: "scout" })
-tmux_subagent({ agent: "scout", task: "Inspect auth flow", label: "scout-auth", background: true }) // a notice with the reply wakes this session
+tmux_subagent({ agent: "scout", task: "Inspect auth flow", label: "scout-auth" })
 tmux_subagent({ agent: "scout", task: "Inspect auth flow", label: "scout-auth", background: true, notify: false }) // no notice; wait for it
-tmux_subagent({ agent: "scout", task: "Inspect auth flow", model: "openai-codex/gpt-6.3-astra" }) // one-launch model override
+tmux_subagent({ agent: "scout", task: "Inspect auth flow", model: "openai-codex/gpt-6.3-astra", thinking: "high" })
 tmux_subagent({ agent: "code-critic", task: "Review these files", label: "code-critic-api" }) // auto-stops after clean completion by default
 tmux_subagent({ agent: "scout", task: "Inspect auth and await follow-up", autoStopOnComplete: false }) // 15-minute idle expiry
 tmux_subagent({ agent: "scout", task: "Keep open until stopped", autoStopOnComplete: false, idleTimeoutMs: 0 })
@@ -96,7 +98,7 @@ tmux_subagent({ action: "stop", childId: "abc123" }) // or action: "cancel"
 
 Use `label` when launching several similar agents so dashboards and status output stay distinguishable. Prefer short labels prefixed with the agent type, such as `worker-auth`, `scout-api` or `code-critic-plan`. Labels are display names only; `agent` still selects the agent definition.
 
-`model` overrides the model for one launch. Put durable changes in the Markdown agent definition or a same-name user/project override.
+`model` and `thinking` override the agent definition for one launch. An explicit launch `thinking` also overrides a model suffix. Put durable changes in the Markdown agent definition or a same-name user/project override.
 
 ### When children close
 
@@ -131,14 +133,14 @@ Successful closure removes the child's Agent Hub row and heartbeat but keeps its
 
 ### Notices and waiting
 
-A background launch notifies by default: the parent session gets a notice with the reply when the child finishes, fails or asks a question, including on later `send` and `resume` turns. A notice starts a new turn when the parent is idle, and waits until then when it is busy. After you press Esc, notices wait until you start the next turn. A reply that `wait` already returned is not announced again.
+Notices also cover follow-ups. They wait until the parent is idle. After Esc or a failed run, they wait for the next run. A reply that `wait` already returned is not announced again.
 
-Pass `notify: false` to launch without a notice; `notify: true` alone also launches in the background. Notices need an interactive or RPC parent. Print-mode sessions and nested children get none and must use `wait`.
+Use `background: true, notify: false` for silent work. Print sessions cannot receive notices. A supervisor can finish without collecting silent work.
 
 Without a notice, do useful work in the parent first. If progress is impossible without a result, use one bounded `wait` rather than repeated short waits or status loops:
 
 - With `childId`, `wait` returns the outstanding turn, or the current completed result if no turn is outstanding.
-- Without `childId`, it returns the next unread completion from the children this session launched, resumed or messaged.
+- Without `childId`, it returns the next unread report or question. Parallel waits pick distinct reports.
 - A timeout leaves the child alive for a later status check, follow-up or stop. It does not restart, resume or relaunch the child.
 
 Reading a child's status does not consume its reply, and a reload preserves outstanding turns.
@@ -160,7 +162,20 @@ New jobs report lifetime usage for their Pi session, including resumed runs; old
 
 ### Nested subagents
 
-Nested launches are off by default. Set `allowNestedSubagents: true` plus `nestedAgentAllowlist` to give the child `tmux_subagent` for those agents only. Its own children do not receive that permission. `maxNestedDepth` (default 2) caps the launch depth.
+Nested launches are off by default. Set `allowNestedSubagents: true` plus `nestedAgentAllowlist` to let a supervisor launch the named agents. Its workers do not inherit that permission. `maxNestedDepth` defaults to 2.
+
+The supervisor can end its turn while workers run. It reports back only after handling their automatic reports. An idle reusable worker does not hold up that report.
+
+A worker with a notification channel and tool access can ask its immediate parent for a decision. This does not grant permission to launch agents or replace human approval.
+
+```ts
+// Worker asks, then ends its turn without reporting completion.
+tmux_subagent({ action: "ask_parent", message: "Keep the alias?" })
+// Supervisor answers using the worker ID from the notice.
+tmux_subagent({ action: "send", childId: "abc123", message: "Yes, keep it." })
+```
+
+If the parent channel is unavailable, report the blocker in the final answer.
 
 ## Monitoring
 

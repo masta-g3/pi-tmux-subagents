@@ -68,3 +68,13 @@
   created_at: '2026-09-19'
   plan_file: agent-work/history/20260919_subagent-efficiency-001_subagent_efficiency_resume.md
   completed_at: '2026-09-19'
+- id: delegation-001
+  status: done
+  title: Automatic delegation
+  subtitle: Wake supervisors for child reports
+  description: Interactive agents receive child results and questions automatically,
+    then finish their own assignments without manual waits.
+  priority: 1
+  created_at: '2026-12-26'
+  plan_file: agent-work/history/20261227_delegation-001_automatic_delegation.md
+  completed_at: '2026-12-27'

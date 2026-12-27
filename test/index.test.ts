@@ -80,6 +80,7 @@ test("resume tool requires identity and message and rejects launch overrides", a
     [{ action: "resume", message: "Next" }, /childId/],
     [{ action: "resume", childId: "id" }, /message/],
     [{ action: "resume", childId: "id", message: "Next", model: "different" }, /override|launch-only/],
+    [{ action: "resume", childId: "id", message: "Next", thinking: "high" }, /override|launch-only/],
   ] as const) {
     const result = await tool.execute("test", params);
     assert.match(result.content[0].text, expected);
@@ -961,6 +962,8 @@ test("tmux_subagent launch applies model and lifetime overrides", async () => {
     assert.equal(result.details.idleTimeoutMs, 1234);
     assert.equal(result.details.autoStopOnComplete, false);
     assert.match(readFileSync(logPath, "utf8"), /'--model' 'openai-codex\/gpt-5\.6-sol' '--thinking' 'medium'/);
+    await tool.execute("override", { agent: "scout", task: "Review", model: "openai/test:low", thinking: "high", background: true }, undefined, undefined, { cwd: root });
+    assert.match(readFileSync(logPath, "utf8"), /'--model' 'openai\/test' '--thinking' 'high'/);
   } finally {
     await handlersShutdown(handlers);
     restorePiEnv();

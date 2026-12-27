@@ -32,6 +32,13 @@ async function fixture(fn: (x: {root: string; id: string; sessionFile: string; c
   } finally { process.env = env; await rm(root,{recursive:true,force:true}); }
 }
 
+test("a print resume drops the previous interactive owner's notification channel", async () => fixture(async x => {
+  await updateJob(x.root, x.id, job => ({ ...job, notifySession: "former-parent" }));
+  const resumed = await resumeSubagent(x.root, x.id, "No live channel", x.tmux);
+  assert.equal(resumed.notifySession, undefined);
+  assert.doesNotMatch(x.calls.find(call => call[0] === "new-session")!.at(-1)!, /tmux_subagent/);
+}));
+
 test("resume retains identity, uses saved session and submits only the follow-up", async()=>fixture(async x=>{
   const before = (await loadJobs(x.root)).jobs[0]!;
   const resumed = await resumeSubagent(x.root,x.id,"Check the revised patch.\nKeep it brief.",x.tmux);

@@ -35,11 +35,13 @@ export interface PendingTurn {
   afterTurnIndex?: number;
   /** `stateSince` of the failure the child was in when the work was sent; that failure is not the answer. */
   failedSince?: number;
+  /** Question already delivered or answered; heartbeat may not have cleared it yet. */
+  askedAt?: number;
 }
 
 /** The child failed or stopped before it completed the expected turn. */
 export class SubagentTurnError extends Error {
-  constructor(readonly status: SubagentStatusResult) {
+  constructor(readonly status: SubagentStatusResult, readonly pending?: PendingTurn) {
     super(status.status === "error" || status.job.failed
       ? `Subagent failed: ${status.job.error ?? "unknown error"}: ${status.job.id}`
       : `Subagent stopped before completing the requested turn: ${status.job.id}`);
@@ -66,8 +68,8 @@ export interface WaitOptions extends PendingTurn {
 export interface WaitAnyOptions extends Omit<WaitOptions, keyof PendingTurn | "executionId" | "onUpdate"> {
   onUpdate?: (statuses: SubagentStatusResult[]) => void;
   jobFilter?: (job: TmuxSubagentJob) => boolean;
-  /** Children that still owe a turn, by job ID. An idle or failed child is watched only when listed here. */
-  pendingTurns?: ReadonlyMap<string, PendingTurn>;
+  /** When supplied, claim one unread turn from this shared map before returning. */
+  pendingTurns?: Map<string, PendingTurn>;
 }
 
 function childBootstrapPath(): string {
@@ -166,6 +168,7 @@ export async function launchSubagent(input: LaunchSubagentInput): Promise<TmuxSu
     agentSystemPath: promptFiles.agentSystemPath,
     childBootstrapPath: childBootstrapPath(),
     allowNestedSubagents: input.allowNestedSubagents,
+    canAskParent: Boolean(job.notifySession),
   });
   const env = childEnvironment(root, job, systemPromptAppend);
 
@@ -256,7 +259,7 @@ export async function resumeSubagent(root: string, id: string, message: string, 
     const job: TmuxSubagentJob = {
       ...current, executionId, launchPending: true, status: "starting", autoStopped: undefined, failed: undefined, error: undefined,
       // Notices follow the child to the session that resumes it.
-      notifySession: current.notifySession && (sessionId ?? current.notifySession),
+      notifySession: current.notifySession && sessionId,
       parentId: mirror?.parentId ?? process.env.PI_TMUX_SUBAGENTS_JOB_ID ?? process.env.PI_TMUX_SUBAGENTS_PARENT_ID,
       hubDir: mirror?.hubDir, depth: Number.parseInt(process.env.PI_SUBAGENT_DEPTH ?? "0", 10) + 1, updatedAt: Date.now(),
     };
@@ -274,6 +277,7 @@ export async function resumeSubagent(root: string, id: string, message: string, 
         agent: { ...metadata.agent, model: current.resolvedModel, thinking: current.resolvedThinking },
         taskPath: taskFile, agentSystemPath: agentSystemPath(root, current.id), childBootstrapPath: childBootstrapPath(),
         allowNestedSubagents: current.allowNestedSubagents,
+        canAskParent: Boolean(current.notifySession),
       });
       args.unshift("--session", current.sessionFile!);
       if (initial.hubDir) await removeMirroredJobs([initial], initial.hubDir);
@@ -333,7 +337,8 @@ async function observeJob(root: string, job: TmuxSubagentJob, tmux: TmuxExecutor
   const result = options.readResults && path ? await readOptional(path) : undefined;
   const preview = options.capturePreview && exists ? await capturePane(tmux, job.tmuxSession) : undefined;
   const status = job.autoStopped ? "stopped" : job.launchPending ? "starting" : exists ? effectiveStatus(job, heartbeat) : "stopped";
-  const error = status === "error" ? heartbeat?.message ?? job.error : job.error;
+  const error = status === "error" ? heartbeat?.message ?? job.error
+    : status === "stopped" ? (heartbeat?.state === "error" ? heartbeat.message : undefined) ?? job.error : undefined;
   return {job: {...job,status,error},status,heartbeat,result,latestResult:latestTurn ? result : undefined,
     latestTurn,resultPath:path,preview,usage,usageScope: lifetime ? "lifetime" : usage ? "latest-run" : undefined,autoStopped:job.autoStopped || undefined};
 }
@@ -515,6 +520,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export function hasNewQuestion(status: SubagentStatusResult, pending?: PendingTurn): boolean {
+  const attention = status.heartbeat?.attention;
+  return attention?.kind === "question" && attention.updatedAt !== pending?.askedAt;
+}
+
 export async function waitForSubagent(
   root: string,
   id: string,
@@ -538,7 +548,7 @@ export async function waitForSubagent(
     const state = turnState(status, options);
     // Without an expected turn, the child's current state is the answer, failed or not.
     if (state === "failed" && options.afterTurnIndex !== undefined) throw new SubagentTurnError(status);
-    if (state !== "pending") return status;
+    if (state !== "pending" || hasNewQuestion(status, options)) return status;
     await sleep(intervalMs);
   }
 }
@@ -548,9 +558,10 @@ export async function waitForAnySubagent(
   tmux: TmuxExecutor = execTmux,
   options: WaitAnyOptions = {},
 ): Promise<SubagentStatusResult> {
+  const expected = options.pendingTurns && new Map(options.pendingTurns);
   const candidates = (await loadJobs(root)).jobs
     .filter((job) => options.jobFilter?.(job) ?? true)
-    .filter((job) => job.status === "starting" || job.status === "running" || options.pendingTurns?.has(job.id));
+    .filter((job) => expected ? expected.has(job.id) : job.status === "starting" || job.status === "running");
   if (!candidates.length) throw new Error("No running tmux subagent jobs to wait for.");
 
   const intervalMs = options.intervalMs ?? 1000;
@@ -568,11 +579,29 @@ export async function waitForAnySubagent(
       return result.value;
     });
     options.onUpdate?.(current);
+    let watching = false;
     for (const status of current) {
-      const state = turnState(status, options.pendingTurns?.get(status.job.id));
-      if (state === "failed") throw new SubagentTurnError(status);
-      if (state === "done") return status;
+      const id = status.job.id;
+      const pending = expected?.get(id);
+      // Another wait, notice or follow-up may have consumed or replaced this exact turn.
+      if (options.pendingTurns?.get(id) !== pending) continue;
+      watching = true;
+      const state = turnState(status, pending);
+      if (state === "pending") {
+        if (!hasNewQuestion(status, pending)) continue;
+        options.pendingTurns?.set(id, { ...pending, askedAt: status.heartbeat!.attention!.updatedAt });
+        return status;
+      }
+      if (state === "done" && pending && status.resultPath) {
+        // Prepare before claiming. Failed reads must leave this turn available for retry.
+        status.result = await readSubagentResult(root, id, status);
+        if (options.pendingTurns?.get(id) !== pending) continue;
+      }
+      options.pendingTurns?.delete(id);
+      if (state === "failed") throw new SubagentTurnError(status, pending);
+      return status;
     }
+    if (!watching) throw new Error("No running tmux subagent jobs to wait for.");
     await sleep(intervalMs);
   }
 }

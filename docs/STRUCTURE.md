@@ -56,14 +56,16 @@ The child owns automatic closure. Parent polling and manager refresh observe sta
 ## Messages, resume and turns
 
 - Follow-up messages are bracket-pasted with newlines preserved so multiline prompts submit as one turn. Pi's editor submits with Enter, which steers a busy child; `send` to a running child presses Alt+Enter by default instead, so Pi queues the message as a follow-up.
-- When a child calls Pi's `ask_question`, `child-bootstrap` records `heartbeat.attention` with the prompt and clears it on the matching tool result or the next agent turn. This is the only source of `needs input` presentation.
+- `heartbeat.attention` drives `needs input`. Pi's `ask_question` sets it during the tool call. `ask_parent` sets it only when the child settles with a successful question marker, so the parent's reply starts a continuation. Human prompts and approvals stay separate.
 - `send` and `resume` continue stopped jobs with saved session metadata; both require a message. Status and wait never restart a child.
 - Resume keeps the child ID, tmux session name, exact Pi session and result history, but transfers parent and Hub ownership to the caller. It reuses the recorded model and thinking level plus the saved agent, system prompt, cwd, nesting and lifecycle configuration, and accepts no launch overrides.
 - Only jobs with recorded `sessionFile`, `sessionId`, resolved model and resolved thinking can resume. Do not scan Pi session storage to discover or backfill older jobs.
 - `turnState` in `src/run.ts` decides whether an expected turn is pending, done or failed; `wait`, `wait: true` and notices all use it. The parent records each expected turn with the last turn index and, for a child that had already failed, that failure's `stateSince`, so neither an old reply nor an old failure answers a new message.
 - Pi runs the tool calls of one message in parallel, so `wait` first lets launches, sends and resumes in progress record their turns. A timeout leaves the child alive and never restarts or relaunches it.
 
-A background launch, unless `notify: false`, stores the parent's Pi session ID as `notifySession`; `resume` moves it to the resuming session. An idle parent checks its expected turns every two seconds and sends one `tmux-subagent-notice` message for all children with news. A reload rebuilds expected turns from tool results and notices, so nothing is announced twice. Forked sessions have another ID and get no notices for the original's children.
+Interactive and RPC launches default to background with `notifySession` set to the parent's session ID. Resume transfers that channel to the caller or clears it for print. An idle parent batches reports every two seconds. `src/turn-history.ts` rebuilds outstanding work from the active branch on reload or tree changes. Only launches, sends and resumes create expectations: a timeout recorded after a successful parallel wait must not restore the consumed turn.
+
+Publication and shutdown are separate. Before saving a supervisor's successful result, `child-bootstrap` checks for outstanding notice-enabled direct turns and notices awaiting continuation. It retains the active run and usage baseline across these pauses. Open but idle descendants can delay shutdown, not publication.
 
 ## Status reads
 
@@ -88,7 +90,7 @@ The widget and the manager share one row projection, `src/view-model.ts`. See [M
 
 ## Nested launches
 
-Nested launches are opt-in per parent launch with `allowNestedSubagents`, `nestedAgentAllowlist` and `maxNestedDepth`. The launcher injects `tmux_subagent` into explicit child tool allowlists only when enabled, exports the allowlist and depth policy to the child, and does not propagate the permission to nested children. Rows carry `parentId` so the manager can show lineage in selected-row details; full tree rendering is intentionally deferred.
+Nested launches are opt-in per parent launch with `allowNestedSubagents`, `nestedAgentAllowlist` and `maxNestedDepth`. The launcher exports the allowlist and depth policy only to the supervisor. A supervised worker without nested permissions can receive a question-only `tmux_subagent` tool; that does not enable launches. Rows carry `parentId` so the manager can show lineage in selected-row details; full tree rendering is intentionally deferred.
 
 ## Agent Hub mirroring
 

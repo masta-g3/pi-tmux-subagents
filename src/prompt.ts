@@ -4,13 +4,13 @@ import { SYSTEM_PROMPT_APPEND_MAX_LENGTH } from "./names.js";
 import { agentSystemPath, taskPath } from "./paths.js";
 import type { AgentConfig, AgentTools, ThinkingLevel, TmuxSubagentJob } from "./types.js";
 
-const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+export const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
 
 const CHILD_BOUNDARY = `You are a child subagent launched from a parent Pi session.
 The parent owns orchestration, scope decisions, and follow-up work.
 Complete only the assigned task using the tools available to you.
 Do not spawn subagents unless explicitly allowed.
-If blocked on an unapproved product, architecture, or scope decision, write the blocker clearly and stop.
+If blocked on a decision, use tmux_subagent action ask_parent when available and end your turn. Otherwise report the blocker. Never bypass human approvals.
 Return your final answer normally; the launcher records it to the result path when one is provided.`;
 
 export interface PromptFiles {
@@ -18,7 +18,7 @@ export interface PromptFiles {
   taskPath: string;
 }
 
-function resolveModelAndThinking(model: string | undefined, thinking: ThinkingLevel | undefined): {
+export function resolveModelAndThinking(model: string | undefined, thinking: ThinkingLevel | undefined): {
   model: string | undefined;
   thinking: ThinkingLevel | undefined;
 } {
@@ -84,9 +84,9 @@ function addToolArgs(args: string[], tools: AgentTools | undefined): void {
   if (tools.length) args.push("--tools", tools.join(","));
 }
 
-function withNestedTool(agent: AgentConfig, allowNestedSubagents: boolean | undefined): AgentConfig {
-  if (!allowNestedSubagents) return agent;
-  if (agent.tools === "none") return { ...agent, tools: ["tmux_subagent"] };
+function withDelegationTool(agent: AgentConfig, nested?: boolean, canAskParent?: boolean): AgentConfig {
+  if (!nested && !canAskParent) return agent;
+  if (nested && agent.tools === "none") return { ...agent, tools: ["tmux_subagent"] };
   if (!Array.isArray(agent.tools) || agent.tools.includes("tmux_subagent")) return agent;
   return { ...agent, tools: [...agent.tools, "tmux_subagent"] };
 }
@@ -97,8 +97,9 @@ export function buildPiArgs(input: {
   agentSystemPath: string;
   childBootstrapPath: string;
   allowNestedSubagents?: boolean;
+  canAskParent?: boolean;
 }): string[] {
-  const agent = withNestedTool(input.agent, input.allowNestedSubagents);
+  const agent = withDelegationTool(input.agent, input.allowNestedSubagents, input.canAskParent);
   const args: string[] = [];
   const { model, thinking } = resolveModelAndThinking(agent.model, agent.thinking);
   if (model) args.push("--model", model);

@@ -19,6 +19,8 @@ test("child completion waits for settled and preserves errors and aborts", async
       const heartbeat = () => readFile(join(root, "jobs", "child-1", "heartbeat.json"), "utf8").then(JSON.parse);
       try {
         await handlers.agent_start?.({}, ctx);
+        // A rejected tool can still arrive as a normal tool_result without the success marker.
+        await handlers.tool_result?.({ toolName: "tmux_subagent", input: { action: "ask_parent", message: "Denied" }, isError: false }, ctx);
         await handlers.agent_end?.({ messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] }] }, ctx);
         assert.equal((await heartbeat()).state, "running", "agent_end may be followed by automatic continuation");
         await handlers.agent_settled?.({}, { ...ctx, isIdle: () => false });
@@ -41,6 +43,40 @@ test("child completion waits for settled and preserves errors and aborts", async
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a supervisor publishes only after handling a report, even with a reusable worker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-tmux-supervisor-"));
+  const result = join(root, "jobs", "child-1", "result.md");
+  try {
+    await withChildEnv(root, result, async () => {
+      const handlers = loadBootstrapHandlers();
+      const registry = JSON.parse(await readFile(join(root, "jobs.json"), "utf8"));
+      const worker = { id: "worker", parentId: "child-1", notifySession: "parent", status: "waiting" };
+      registry.jobs.push(worker);
+      await writeFile(join(root, "jobs.json"), JSON.stringify(registry));
+      const branch: unknown[] = [
+        { type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "tmux_subagent", id: "launch", arguments: { agent: "worker", task: "Check" } }] } },
+        { type: "message", message: { role: "toolResult", toolName: "tmux_subagent", toolCallId: "launch", details: { ...worker, pendingTurn: 0 } } },
+      ];
+      const ctx = { cwd: root, isIdle: () => true, sessionManager: { getBranch: () => branch, getSessionId: () => "parent" } };
+      const settle = async (text: string) => {
+        const message = { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] };
+        branch.push({ type: "message", message });
+        await handlers.agent_end?.({ messages: [message] }, ctx);
+        await handlers.agent_settled?.({}, ctx);
+      };
+      try {
+        await handlers.agent_start?.({}, ctx);
+        await settle("Waiting for worker");
+        assert.equal(existsSync(result), false);
+        branch.push({ type: "custom_message", customType: "tmux-subagent-notice", details: { children: [{ job: worker, status: "waiting", latestTurn: { index: 1 } }] } });
+        await handlers.agent_start?.({}, ctx);
+        await settle("Checked and accepted");
+        assert.equal(await readFile(result, "utf8"), "Checked and accepted\n");
+      } finally { await handlers.session_shutdown?.({}, ctx); }
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("a run with a queued follow-up keeps both answers in its result", async () => {
