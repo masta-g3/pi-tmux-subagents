@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, type PathLike } from "node:fs";
 import fs, { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -155,7 +156,7 @@ test("new one-shot children close after successful publication and finalize on s
     await withChildEnv(root, resultPath, async () => {
       const hubDir = join(root, "hub");
       await mkdir(join(hubDir, "heartbeats"), { recursive: true });
-      await writeFile(join(hubDir, "registry.json"), JSON.stringify({ sessions: [{ id: "child-1" }] }), "utf8");
+      await writeFile(join(hubDir, "registry.json"), JSON.stringify({ version: 1, sessions: [{ id: "child-1" }] }), "utf8");
       process.env.PI_AGENT_HUB_DIR = hubDir;
       process.env.PI_AGENT_HUB_SESSION_ID = "child-1";
       const handlers = loadBootstrapHandlers();
@@ -183,6 +184,42 @@ test("new one-shot children close after successful publication and finalize on s
     await rm(root, { recursive: true, force: true });
   }
 });
+
+for (const list of [{ version: 2, sessions: [{ id: "child-1" }] }, { version: 1, sessions: [null] }, null]) {
+  test(`a child closes normally and silently when Hub's list is ${JSON.stringify(list)}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-tmux-child-unknown-list-test-"));
+    try {
+      await writeJobRegistry(root, { autoStopOnComplete: true, idleTimeoutMs: 900_000 });
+      await withChildEnv(root, join(root, "jobs", "child-1", "result.md"), async () => {
+        const hubDir = join(root, "hub");
+        await mkdir(hubDir);
+        const registryPath = join(hubDir, "registry.json");
+        await writeFile(registryPath, JSON.stringify(list));
+        process.env.PI_AGENT_HUB_DIR = hubDir;
+        process.env.PI_AGENT_HUB_SESSION_ID = "child-1";
+        const handlers = loadBootstrapHandlers();
+        const notices: string[] = [];
+        let shutdowns = 0;
+        const ctx = { cwd: root, isIdle: () => true, shutdown: () => { shutdowns += 1; }, ui: { notify: (message: string) => notices.push(message) } };
+        await handlers.session_start?.({}, ctx);
+        await handlers.agent_start?.({}, ctx);
+        await handlers.agent_end?.({ messages: [{ role: "assistant", stopReason: "stop", content: "done" }] }, ctx);
+        await handlers.agent_settled?.({}, ctx);
+        await handlers.session_shutdown?.({}, ctx);
+
+        assert.equal(shutdowns, 1);
+        assert.deepEqual(notices, []);
+        const [job] = JSON.parse(await readFile(join(root, "jobs.json"), "utf8")).jobs;
+        assert.deepEqual([job.status, job.autoStopped], ["stopped", true]);
+        assert.equal(await readFile(registryPath, "utf8"), JSON.stringify(list));
+        assert.equal(existsSync(`${registryPath}.prev`), false);
+        assert.equal(existsSync(join(hubDir, "heartbeats", "child-1.json")), false);
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
 
 test("child lifetimes distinguish finite, indefinite, and legacy policies", async (t) => {
   for (const [idleTimeoutMs, expectedShutdowns] of [[10, 1], [0, 0], [undefined, 0]] as const) {
@@ -1121,6 +1158,124 @@ test("a child not mirrored to Hub never reads its branch for heartbeats", async 
   assert.equal(reads, 0);
 });
 
+type HubRequest = { requestId?: string; kind: string; text: string; title?: string } | undefined;
+
+/** A mirrored child in a run, with its Hub request and internal attention as the next heartbeat gives them. */
+async function withRunningChild(t: TestContext, fn: (child: {
+  root: string; handlers: Record<string, Function>; ctx: Record<string, unknown>;
+  request(): Promise<HubRequest>; internal(): Promise<Record<string, any>>; hub(): Promise<Record<string, any>>;
+  ask(id: string, questions: unknown[]): void; settle(id: string): void;
+}) => Promise<void>): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "pi-tmux-child-question-"));
+  let tick: (() => Promise<void>) | undefined;
+  t.mock.method(globalThis, "setInterval", (callback: () => Promise<void>) => { tick = callback; return undefined; });
+  try {
+    await hubHeartbeatFor(root, [], async (handlers, ctx) => {
+      const read = async (path: string) => { await tick!(); return JSON.parse(await readFile(join(root, path), "utf8")); };
+      const hub = () => read("hub/heartbeats/child-1.json");
+      await handlers.agent_start?.({}, ctx);
+      await fn({
+        root, handlers, ctx, hub,
+        request: async () => (await hub()).context?.attention,
+        internal: () => read("jobs/child-1/heartbeat.json"),
+        ask: (toolCallId, questions) => handlers.emit!("rpiv:ask-user:prompt", { toolCallId, questions }),
+        settle: (toolCallId) => handlers.emit!("rpiv:ask-user:blocked", { toolCallId, active: false }),
+      });
+    });
+  } finally {
+    t.mock.restoreAll();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+const sha = (id: string) => createHash("sha256").update(id).digest("hex");
+
+test("an open question reaches Hub as its request while the child keeps running", async (t) => {
+  await withRunningChild(t, async ({ handlers, ctx, ask, settle, request, internal, hub }) => {
+    await handlers.tool_call?.({ toolName: "ask_question", toolCallId: "ask-1", input: { question: "Which provider?" } }, ctx);
+    assert.deepEqual(await request(), { requestId: sha("ask-1"), kind: "question", text: "Which provider?" });
+    assert.equal((await hub()).state, "running");
+    assert.equal((await internal()).context, undefined, "only Hub reads it");
+    await handlers.tool_result?.({ toolCallId: "ask-1" }, ctx);
+    assert.equal((await hub()).context, undefined);
+
+    ask("ask-2", [{ header: "Auth", question: "We found two. Which provider?" }, { question: "Second?" }]);
+    assert.deepEqual(await request(), { requestId: sha("ask-2"), kind: "question", text: "We found two. Which provider? (+1 more)", title: "Auth \u00b7 Which provider? (+1 more)" });
+    assert.equal((await hub()).state, "running");
+    // `send` pastes text into a child that has internal attention; an open option list must not get it.
+    assert.equal((await internal()).attention, undefined);
+    settle("ask-2");
+    assert.equal((await hub()).context, undefined);
+  });
+});
+
+test("the Hub request stays inside Hub's bounds and one closes only its own question", async (t) => {
+  await withRunningChild(t, async ({ handlers, ctx, ask, settle, request }) => {
+    const long = `call_${"x".repeat(400)}`;
+    ask(long, [{ header: "H".repeat(90), question: `${"\u{1F600}".repeat(200)}\u0007 ok?` }, { question: "b" }]);
+    ask("second", [{ question: "Next one?" }]);
+    const shown = (await request())!;
+    assert.equal(shown.requestId, sha(long));
+    assert.ok([...shown.text].length <= 150 && [...shown.title!].length <= 80);
+    assert.match(shown.text, / \(\+1 more\)$/u);
+    settle("another");
+    assert.equal((await request())!.requestId, sha(long));
+    settle(long);
+    assert.equal((await request())!.requestId, sha("second"));
+    // The tool's own end closes it too, should the settled event be missed.
+    await handlers.tool_execution_end?.({ toolCallId: "second", toolName: "ask_user_question", isError: true }, ctx);
+    assert.equal(await request(), undefined);
+    await handlers.tool_call?.({ toolName: "ask_question", toolCallId: "long", input: { question: `${"Context. ".repeat(40)}Which one?` } }, ctx);
+    assert.equal((await request())!.title, "Which one?");
+    assert.ok([...(await request())!.text].length <= 150);
+  });
+});
+
+test("a questionnaire that never opens, or cannot be matched, is not published", async (t) => {
+  await withRunningChild(t, async ({ handlers, ctx, request }) => {
+    // Another extension can block the call before it runs, so the call alone opens nothing.
+    await handlers.tool_execution_start?.({ toolCallId: "blocked", toolName: "ask_user_question", args: { questions: [{ question: "Never shown?" }] } }, ctx);
+    await handlers.tool_call?.({ toolName: "ask_user_question", toolCallId: "blocked", input: { questions: [{ question: "Never shown?" }] } }, ctx);
+    assert.equal(await request(), undefined);
+    for (const data of [undefined, {}, { questions: [{ question: "No id?" }] }, { toolCallId: "a", questions: [] }, { toolCallId: "a", questions: [{ question: " " }] }]) handlers.emit!("rpiv:ask-user:prompt", data);
+    assert.equal(await request(), undefined);
+    // A blocked ask_question gets no result, only its end.
+    await handlers.tool_call?.({ toolName: "ask_question", toolCallId: "refused", input: { question: "Refused?" } }, ctx);
+    await handlers.tool_execution_end?.({ toolCallId: "refused", toolName: "ask_question", isError: true }, ctx);
+    assert.equal(await request(), undefined);
+  });
+});
+
+test("a question ends with its turn, an interrupt, a new run, a reload and a restart", async (t) => {
+  await withRunningChild(t, async ({ handlers, ctx, ask, request, hub }) => {
+    for (const stopReason of ["stop", "aborted", "error"]) {
+      ask("open", [{ question: "Which one?" }]);
+      assert.ok(await request(), stopReason);
+      await handlers.agent_end?.({ messages: [{ role: "assistant", stopReason, content: "done" }] }, ctx);
+      assert.equal(await request(), undefined, `${stopReason}, before it settles`);
+      await handlers.agent_settled?.({}, ctx);
+      const settled = await hub();
+      assert.equal(settled.state, stopReason === "error" ? "error" : "waiting");
+      assert.equal(settled.context, undefined, stopReason);
+      // Outside a run nothing is asked, so a late event cannot reach the user as a waiting request.
+      ask("late", [{ question: "Too late?" }]);
+      assert.equal(await request(), undefined, `${stopReason}, late`);
+      await handlers.agent_start?.({}, ctx);
+      assert.equal(await request(), undefined, "a new run starts without questions");
+    }
+    ask("open", [{ question: "Which one?" }]);
+    assert.ok(await request());
+    await handlers.session_shutdown?.({ type: "session_shutdown" }, ctx);
+    assert.equal(await request(), undefined);
+    ask("after", [{ question: "Still listening?" }]);
+    const reloaded = loadBootstrapHandlers();
+    await reloaded.session_start?.({ type: "session_start", reason: "reload" }, ctx);
+    await reloaded.agent_start?.({}, ctx);
+    assert.equal(await request(), undefined, "an earlier heartbeat's question never comes back");
+    await reloaded.session_shutdown?.({}, ctx);
+  });
+});
+
 async function writeJobRegistry(
   root: string,
   policy: { autoStopOnComplete: boolean; idleTimeoutMs?: number; accountingVersion?: 1; executionId?: string },
@@ -1152,8 +1307,16 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 function loadBootstrapHandlers(thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" = "low"): Record<string, Function> {
   const handlers: Record<string, Function> = {};
+  const listeners = new Map<string, Set<Function>>();
+  handlers.emit = (name: string, data: unknown) => { for (const listener of listeners.get(name) ?? []) listener(data); };
   childBootstrap({
     getThinkingLevel: () => thinkingLevel,
+    events: {
+      on(name: string, listener: Function) {
+        listeners.set(name, (listeners.get(name) ?? new Set()).add(listener));
+        return () => listeners.get(name)!.delete(listener);
+      },
+    },
     on(event: string, handler: Function) {
       handlers[event] = handler;
     },

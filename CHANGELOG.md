@@ -13,7 +13,10 @@
 - `wait` shows live progress, including the child's current tool. Inline replies hold 8,000 characters and keep the start and end when longer.
 - `send` to a running child no longer fails. It queues the message as a follow-up by default; pass `deliverAs: "steer"` to redirect the current work. A run that handles queued follow-ups saves every answer in its turn result.
 - Agent Hub heartbeats carry the child's workflow position, step lens and tool calls, so Hub can show what a workflow subagent is doing.
+- Agent Hub heartbeats also carry the question a child waits on, from `ask_question` or an `ask_user_question` questionnaire, so Hub can show it on the child's row. Applies to children launched or reloaded from now on.
 - A crash while updating Agent Hub's registry no longer leaves a lock that blocks Hub, and releasing the lock can no longer delete another process's. Restart running Pi sessions after updating.
+- When Agent Hub's session list has a format this package does not know, subagents run without appearing in Hub, with one warning in the top-level session, and the list is left untouched. Writes to a known list now keep the previous copy as `registry.json.prev` and are synced to disk, as Hub's own are.
+- Resuming a child in the same Hub keeps its row, including fields Hub added such as its order.
 - Stop reading `session-metadata/` files from the retired `pi-session-summary` extension.
 
 ## 0.2.0 - 2026-08-05

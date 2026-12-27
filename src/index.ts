@@ -7,6 +7,7 @@ import { formatAgentStatus, formatUserStatusList } from "./format.js";
 import { renderNotice, renderToolCall, renderToolResult } from "./render.js";
 import { NOTICE_TYPE, turnHistory } from "./turn-history.js";
 import { STATUS_KEY } from "./names.js";
+import { onUnknownHubFormat } from "./pi-agent-hub-adapter.js";
 import { resolveModelAndThinking, THINKING_LEVELS } from "./prompt.js";
 import { stateRoot } from "./paths.js";
 import { DEFAULT_IDLE_TIMEOUT_MS, type DeliverAs, type PendingTurn, SubagentTurnError, cancelSubagent, getSubagentStatus, getSubagentStatuses, readSubagentResult, resumeSubagent, launchSubagent, sendSubagentAttentionReply, sendSubagentMessage, turnState, waitForAnySubagent, waitForSubagent } from "./run.js";
@@ -64,6 +65,8 @@ type PiContext = {
 
 const RECENT_STOPPED_STATUS_LIMIT = 5;
 const PACKAGE_NAME = "pi-tmux-subagents";
+// On globalThis because Pi reloads modules, and the user needs this warning once per process.
+const HUB_FORMAT_WARNED = Symbol.for("pi-tmux-subagents.hub-format-warned");
 const activeJobs = new Map<string, SubagentStatusResult>();
 const sessionJobIds = new Set<string>();
 // Turns this session still expects. A child just sent a message can look idle or failed until it starts working.
@@ -190,6 +193,13 @@ function startStatusPolling(root: string) {
 function reportRefreshError(error: unknown) {
   stopStatusPolling();
   notify?.(`Subagent background refresh stopped: ${error instanceof Error ? error.message : String(error)}`, "error");
+}
+
+function warnUnknownHubFormat(version?: number) {
+  const state = globalThis as { [HUB_FORMAT_WARNED]?: true };
+  if (!notify || state[HUB_FORMAT_WARNED] || currentDepth() > 0) return;
+  state[HUB_FORMAT_WARNED] = true;
+  notify(`Hub's session list has an unknown format${version === undefined ? "" : ` (version ${version})`}, so subagents run without appearing in Hub. Update pi-tmux-subagents.`, "warning");
 }
 
 function stopStatusPolling() {
@@ -693,6 +703,8 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
     });
     return;
   }
+
+  onUnknownHubFormat(warnUnknownHubFormat);
 
   let noticeTimer: NodeJS.Timeout | undefined;
   let noticesHeld = false;

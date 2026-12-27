@@ -257,6 +257,7 @@ The hub heartbeat also carries what the child is working on, in Hub's producer-n
 
 - `workflow` and `lens` come from the latest `workflow-runtime` entry in the child's own Pi session, such as a `ticket-runner` running a Rules workflow skill. A positioned entry becomes `workflow` (`steps`, `activeIndex`, `updatedAt`, and optional `ticketId`, `currentStepComplete`, `activity`, `lens`, `activeMode`); an entry without `activeStep` becomes a top-level `lens`. Producer-private run state is never copied.
 - `activity` lists the child's tool calls: the one in progress and up to six finished ones, each a tool name and one short argument, never output. Questions, handoffs and calls made by other tools are not logged. Tool events only update memory; the next heartbeat (every 2 s or on a lifecycle change) publishes them.
+- `context` carries the question the child waits on, from `ask_question` or an `ask_user_question` questionnaire (rpiv 2.15 or later), as Hub's request format. It is there only while the question is open in a run; with several, the oldest shows. The child stays `running`, and `send` still answers only `ask_question`.
 - `model` is the child's live model: provider, ID and thinking level.
 
 These fields go only to Hub's heartbeat, with one exception: the internal job heartbeat always records the current tool and its short argument, so `wait` can show progress.

@@ -18,6 +18,7 @@ const ctx = {
   sessionManager: { getSessionId: () => id + "-session", getSessionFile: () => join(root, id + ".jsonl"), getEntries: () => entries, getBranch: () => entries },
 };
 const pi = {
+  events: { on: () => () => {} },
   getThinkingLevel: () => "off",
   on(name: string, fn: Function) { handlers.set(name, [...handlers.get(name) ?? [], fn]); },
   registerTool(def: { execute: Function }) { tool = def.execute; },

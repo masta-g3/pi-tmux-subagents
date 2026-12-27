@@ -78,3 +78,48 @@
   created_at: '2026-12-26'
   plan_file: agent-work/history/20261227_delegation-001_automatic_delegation.md
   completed_at: '2026-12-27'
+- id: connectors-001
+  status: done
+  title: Safer session list
+  subtitle: Check format before writing Hub list
+  description: User keeps an intact Hub session list when its format is unknown to
+    the subagent package, and subagents still run.
+  priority: 1
+  created_at: '2026-12-27'
+  plan_file: agent-work/history/20261226_connectors-001_safer_session_list.md
+  completed_at: '2026-12-26'
+- id: tmux-subagents-003
+  status: pending
+  title: Launch row gap
+  subtitle: Keep a starting subagent in Hub
+  description: User still sees a subagent in Hub when Hub refreshes between writing
+    its row and starting its tmux session.
+  priority: 2
+  created_at: '2026-12-27'
+  discovered_from: connectors-001
+- id: tmux-subagents-004
+  status: pending
+  title: Questionnaire notice
+  subtitle: Tell the parent about open questionnaires
+  description: User gets a parent agent that notices when its subagent opens a questionnaire,
+    with a safe way to answer it.
+  priority: 2
+  created_at: '2026-12-27'
+  discovered_from: connectors-003
+- id: tmux-subagents-005
+  status: pending
+  title: Blocked question
+  subtitle: Clear needs input after a block
+  description: User no longer sees needs input for a subagent whose question another
+    extension blocked before it opened.
+  priority: 3
+  created_at: '2026-12-27'
+  discovered_from: connectors-003
+- id: tmux-subagents-006
+  status: pending
+  title: Steady tests
+  subtitle: Stop timing failures under load
+  description: Maintainer can trust a failing test run, because wait and real tmux
+    tests no longer time out on a busy machine.
+  priority: 3
+  created_at: '2026-12-27'

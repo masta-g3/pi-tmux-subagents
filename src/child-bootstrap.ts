@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { ACTIVITY_RECENT_MAX, hubAction, hubWorkflowFields, loggedTool, type HubAction } from "./hub-workflow.js";
+import { ACTIVITY_RECENT_MAX, hubAction, hubQuestion, hubWorkflowFields, loggedTool, type HubAction, type HubQuestion } from "./hub-workflow.js";
 import { heartbeatPath, turnResultPath, turnsPath } from "./paths.js";
 import { turnHistory } from "./turn-history.js";
 import { hasOpenDescendants, finalizeStoppedSubagents } from "./run.js";
@@ -75,11 +75,11 @@ function extractToolCallId(event: unknown): string | undefined {
   return typeof value.toolCallId === "string" ? value.toolCallId : typeof value.id === "string" ? value.id : typeof value.toolUseId === "string" ? value.toolUseId : undefined;
 }
 
-function extractQuestionMessage(event: unknown): string {
+function extractQuestion(event: unknown): string {
   const value = event as { input?: unknown; args?: unknown; parameters?: unknown };
   const input = (typeof value.input === "object" && value.input !== null ? value.input : typeof value.args === "object" && value.args !== null ? value.args : typeof value.parameters === "object" && value.parameters !== null ? value.parameters : {}) as Record<string, unknown>;
   const direct = [input.question, input.prompt, input.message, input.text].find((item) => typeof item === "string" && item.trim());
-  if (typeof direct === "string") return direct.replace(/\s+/g, " ").trim().slice(0, 240);
+  if (typeof direct === "string") return direct.replace(/\s+/g, " ").trim();
   return "Child session is asking for input.";
 }
 
@@ -203,6 +203,27 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   // The child's tool calls for Hub's NOW and LOG fields: in progress by call ID, and the latest finished ones.
   const runningActions = new Map<string, HubAction>();
   let recentActions: HubAction[] = [];
+  // Questions the child waits on, by call ID, for Hub's row only. `attention` stays apart: it lets the parent's `send` paste
+  // an answer, which an open option list must not get.
+  const openQuestions = new Map<string, HubQuestion>();
+  const stopQuestionEvents = [
+    // The questionnaire says when it is on screen; its tool call can still be blocked before that.
+    pi.events.on("rpiv:ask-user:prompt", (data) => {
+      const { toolCallId, questions } = (data ?? {}) as { toolCallId?: unknown; questions?: unknown };
+      if (typeof toolCallId !== "string" || !Array.isArray(questions)) return;
+      const first = questions[0] as { question?: unknown; header?: unknown } | undefined;
+      openQuestion(toolCallId, hubQuestion(toolCallId, first?.question, first?.header, questions.length - 1));
+    }),
+    pi.events.on("rpiv:ask-user:blocked", (data) => {
+      const { toolCallId, active } = (data ?? {}) as { toolCallId?: unknown; active?: unknown };
+      if (active === false && typeof toolCallId === "string") openQuestions.delete(toolCallId);
+    }),
+  ];
+
+  function openQuestion(toolCallId: string, question: HubQuestion | undefined): void {
+    // Outside a run nothing would close it.
+    if (question && currentState === "running") openQuestions.set(toolCallId, question);
+  }
 
   async function withCurrentExecution<T>(fn: (job: TmuxSubagentJob) => Promise<T>): Promise<T> {
     return withStateLock(stateRoot, async () => {
@@ -293,7 +314,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
     return heartbeatQueue;
   }
 
-  // What the child is working on, for Hub only: its workflow lens and tool calls, published on the next heartbeat.
+  // What the child is working on, for Hub only: its workflow lens, tool calls and oldest open question, published on the next heartbeat.
   function hubActivityFields(ctx: PiContext): Record<string, unknown> {
     const current = [...runningActions.values()].at(-1);
     const activity = current || recentActions.length ? { ...(current ? { current } : {}), ...(recentActions.length ? { recent: recentActions } : {}) } : undefined;
@@ -301,7 +322,8 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
     try { branch = ctx.sessionManager?.getBranch?.(); } catch { branch = undefined; }
     const model = ctx.model as { provider?: string; id?: string } | undefined;
     const hubModel = model?.provider && model.id ? { provider: model.provider, id: model.id, thinking: pi.getThinkingLevel() } : undefined;
-    return { ...hubWorkflowFields(branch), ...(activity ? { activity } : {}), ...(hubModel ? { model: hubModel } : {}) };
+    const context = currentState === "running" ? [...openQuestions.values()][0] : undefined;
+    return { ...hubWorkflowFields(branch), ...(context ? { context } : {}), ...(activity ? { activity } : {}), ...(hubModel ? { model: hubModel } : {}) };
   }
 
   pi.on("session_start", async (event, ctx) => {
@@ -376,6 +398,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   pi.on("agent_start", async (_event, ctx) => {
     pendingMessages = undefined;
     parentQuestion = attention = undefined;
+    openQuestions.clear();
     idleSince = undefined;
     interrupted = false;
     failure = undefined;
@@ -419,11 +442,15 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   });
   pi.on("tool_call", async (event, ctx) => {
     if (extractToolName(event) !== "ask_question") return;
-    attention = { kind: "question", message: extractQuestionMessage(event), updatedAt: Date.now(), toolCallId: extractToolCallId(event) };
+    const question = extractQuestion(event);
+    const toolCallId = extractToolCallId(event);
+    attention = { kind: "question", message: question.slice(0, 240), updatedAt: Date.now(), toolCallId };
+    if (toolCallId) openQuestion(toolCallId, hubQuestion(toolCallId, question));
     await heartbeat(currentState, ctx as PiContext);
   });
   pi.on("tool_result", async (event, ctx) => {
     const toolCallId = extractToolCallId(event);
+    if (toolCallId) openQuestions.delete(toolCallId);
     const question = event.toolName === "tmux_subagent" && (event.details as { parentQuestion?: string } | undefined)?.parentQuestion;
     if (question && !event.isError) {
       // Only a successful ask carries this marker. Publish once Enter can start a continuation.
@@ -441,6 +468,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
     runningActions.set(event.toolCallId, hubAction(event.toolName, event.args, ctx.cwd));
   });
   pi.on("tool_execution_end", (event) => {
+    openQuestions.delete(event.toolCallId);
     const action = runningActions.get(event.toolCallId);
     if (!action) return;
     runningActions.delete(event.toolCallId);
@@ -448,8 +476,9 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   });
   pi.on("agent_end", (event) => {
     pendingMessages = event.messages;
-    // An interrupted turn leaves no call running.
+    // An interrupted turn leaves no call running and no question open.
     runningActions.clear();
+    openQuestions.clear();
   });
   pi.on("agent_settled", async (_event, ctx) => {
     if (!ctx.isIdle() || !pendingMessages) return;
@@ -505,6 +534,8 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   pi.on("session_shutdown", async (_event, ctx) => {
     try {
       if (timer) clearInterval(timer);
+      for (const stop of stopQuestionEvents) stop();
+      openQuestions.clear();
       settlePersistedUsage(ctx as PiContext);
       timer = undefined;
       if (closing) {

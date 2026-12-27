@@ -25,7 +25,7 @@ if(args.includes('--session')) {const all=(await fs.readFile(sessionFile,'utf8')
 else await fs.writeFile(sessionFile,JSON.stringify({type:'session',version:3,id:sessionId,cwd:process.cwd()})+'\\n');
 const handlers={},context={cwd:process.cwd(),isIdle:()=>true,model:{provider:'fixture',id:'model'},thinkingLevel:'off',ui:{notify:console.error},shutdown:()=>{closing=true;},sessionManager:{getEntries:()=>entries,getSessionFile:()=>sessionFile,getSessionId:()=>sessionId}};
 let closing=false;
-bootstrap({on:(name,fn)=>{handlers[name]=fn;},getThinkingLevel:()=> 'off'});
+bootstrap({on:(name,fn)=>{handlers[name]=fn;},events:{on:()=>()=>{}},getThinkingLevel:()=> 'off'});
 await handlers.session_start({reason:'startup'},context);
 async function append(entry){entries.push(entry);await fs.appendFile(sessionFile,JSON.stringify(entry)+'\\n');}
 async function run(message){
