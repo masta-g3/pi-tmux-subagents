@@ -105,3 +105,11 @@
   priority: 3
   created_at: '2026-12-27'
   discovered_from: connectors-003
+- id: tmux-subagents-006
+  status: pending
+  title: Steady tests
+  subtitle: Stop timing failures under load
+  description: Maintainer can trust a failing test run, because wait and real tmux
+    tests no longer time out on a busy machine.
+  priority: 3
+  created_at: '2026-12-27'
