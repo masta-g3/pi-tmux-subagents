@@ -119,7 +119,7 @@ test("new one-shot children close after successful publication and finalize on s
     await withChildEnv(root, resultPath, async () => {
       const hubDir = join(root, "hub");
       await mkdir(join(hubDir, "heartbeats"), { recursive: true });
-      await writeFile(join(hubDir, "registry.json"), JSON.stringify({ sessions: [{ id: "child-1" }] }), "utf8");
+      await writeFile(join(hubDir, "registry.json"), JSON.stringify({ version: 1, sessions: [{ id: "child-1" }] }), "utf8");
       process.env.PI_AGENT_HUB_DIR = hubDir;
       process.env.PI_AGENT_HUB_SESSION_ID = "child-1";
       const handlers = loadBootstrapHandlers();
@@ -147,6 +147,42 @@ test("new one-shot children close after successful publication and finalize on s
     await rm(root, { recursive: true, force: true });
   }
 });
+
+for (const list of [{ version: 2, sessions: [{ id: "child-1" }] }, { version: 1, sessions: [null] }, null]) {
+  test(`a child closes normally and silently when Hub's list is ${JSON.stringify(list)}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-tmux-child-unknown-list-test-"));
+    try {
+      await writeJobRegistry(root, { autoStopOnComplete: true, idleTimeoutMs: 900_000 });
+      await withChildEnv(root, join(root, "jobs", "child-1", "result.md"), async () => {
+        const hubDir = join(root, "hub");
+        await mkdir(hubDir);
+        const registryPath = join(hubDir, "registry.json");
+        await writeFile(registryPath, JSON.stringify(list));
+        process.env.PI_AGENT_HUB_DIR = hubDir;
+        process.env.PI_AGENT_HUB_SESSION_ID = "child-1";
+        const handlers = loadBootstrapHandlers();
+        const notices: string[] = [];
+        let shutdowns = 0;
+        const ctx = { cwd: root, isIdle: () => true, shutdown: () => { shutdowns += 1; }, ui: { notify: (message: string) => notices.push(message) } };
+        await handlers.session_start?.({}, ctx);
+        await handlers.agent_start?.({}, ctx);
+        await handlers.agent_end?.({ messages: [{ role: "assistant", stopReason: "stop", content: "done" }] }, ctx);
+        await handlers.agent_settled?.({}, ctx);
+        await handlers.session_shutdown?.({}, ctx);
+
+        assert.equal(shutdowns, 1);
+        assert.deepEqual(notices, []);
+        const [job] = JSON.parse(await readFile(join(root, "jobs.json"), "utf8")).jobs;
+        assert.deepEqual([job.status, job.autoStopped], ["stopped", true]);
+        assert.equal(await readFile(registryPath, "utf8"), JSON.stringify(list));
+        assert.equal(existsSync(`${registryPath}.prev`), false);
+        assert.equal(existsSync(join(hubDir, "heartbeats", "child-1.json")), false);
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
 
 test("child lifetimes distinguish finite, indefinite, and legacy policies", async (t) => {
   for (const [idleTimeoutMs, expectedShutdowns] of [[10, 1], [0, 0], [undefined, 0]] as const) {
