@@ -56,7 +56,7 @@ The child owns automatic closure. Parent polling and manager refresh observe sta
 ## Messages, resume and turns
 
 - Follow-up messages are bracket-pasted with newlines preserved so multiline prompts submit as one turn. Pi's editor submits with Enter, which steers a busy child; `send` to a running child presses Alt+Enter by default instead, so Pi queues the message as a follow-up.
-- When a child calls Pi's `ask_question`, `child-bootstrap` records `heartbeat.attention` with the prompt and clears it on the matching tool result or the next agent turn. This is the only source of `needs input` presentation.
+- When a child calls Pi's `ask_question`, `child-bootstrap` records `heartbeat.attention` with the prompt and clears it on the matching tool result or the next agent turn. This is the only source of `needs input` presentation. Keep it apart from `openQuestions`, which only Hub's heartbeat publishes and which also holds questionnaires: with `heartbeat.attention` set, `send` pastes its text into the child, and an open option list must not get it.
 - `send` and `resume` continue stopped jobs with saved session metadata; both require a message. Status and wait never restart a child.
 - Resume keeps the child ID, tmux session name, exact Pi session and result history, but transfers parent and Hub ownership to the caller. It reuses the recorded model and thinking level plus the saved agent, system prompt, cwd, nesting and lifecycle configuration, and accepts no launch overrides.
 - Only jobs with recorded `sessionFile`, `sessionId`, resolved model and resolved thinking can resume. Do not scan Pi session storage to discover or backfill older jobs.
@@ -119,7 +119,7 @@ Nested launches are opt-in per parent launch with `allowNestedSubagents`, `neste
 - `src/run.ts` — tmux launch/status/cancel/foreground wait behavior, including attention-aware replies to explicit child prompts.
 - `src/tmux.ts` — small tmux command wrapper, including safe paste/send helpers.
 - `src/child-bootstrap.ts` — child-side heartbeat extension; writes per-turn result files plus the latest compatibility `result.md` from final assistant messages, captures message previews, and records/clears explicit question attention.
-- `src/hub-workflow.ts` — maps the child's workflow position, step lens and tool calls onto Hub's heartbeat fields.
+- `src/hub-workflow.ts` — maps the child's workflow position, step lens, tool calls and open question onto Hub's heartbeat fields.
 - `src/pi-agent-hub-adapter.ts` — optional Hub mirroring: detection, the format check and all writes to Hub's session list.
 - `test/` — Node test runner tests compiled through TypeScript.
 
