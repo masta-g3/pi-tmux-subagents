@@ -27,7 +27,7 @@ Standalone state is the source of truth under `PI_TMUX_SUBAGENTS_DIR`, or `<PI_C
 
 Registry mutations use `jobs.lock`. Each acquisition atomically publishes a nonempty directory with a unique PID-based owner filename. Contenders recover dead-process locks and legacy empty lock directories older than five seconds. Live owners and unknown lock contents are never removed. Recovery renames a dead owner's entry to the new owner's name, and release first checks for its own entry and then renames the lock away before deleting it, so neither deletes a replacement owner's lock. Do not let `unlink` or `rmdir` decide who won: on APFS several concurrent calls on one path can all report success. A live or unrecognized lock times out after 30 seconds so busy heartbeat writers can wait through registry contention. Recovery of legacy empty locks still uses the five-second grace period. Because every writer rewrites the whole registry under this lock, `saveJobs` keeps all non-stopped jobs and only the 500 most recently updated stopped jobs; pruning leaves `jobs/<id>` files and Pi sessions in place.
 
-Hub's `registry.lock` uses the same code through `withRegistryLock()`, in the format of Hub's `withLockDir()`: a symlink to `registry.lock.<pid>.<uuid>.owner/`, whose one entry, a directory of that same owner name, is the holder. An ownerless `registry.lock` directory belongs to an older build that may be paused, so it is waited for (5 seconds) and never removed. Change this format in both packages together.
+Hub's `registry.lock` uses the same code through `withRegistryLock()`, in the format of Hub's `withLockDir()`: a symlink to `registry.lock.<pid>.<uuid>.owner/`, whose one entry, a directory of that same owner name, is the holder. An ownerless `registry.lock` directory belongs to an older build that may be paused, so it is waited for (5 seconds) and never removed.
 
 A parent process can supply up to 8,192 characters of opaque child guidance through `PI_TMUX_SUBAGENTS_SYSTEM_PROMPT_APPEND`. The launcher appends a bounded nonblank value after the normal child system instructions and forwards it in the child's explicit environment so nested launches enabled by the package's nesting policy receive the same guidance. This package does not parse the text or depend on Hub; without the variable, prompt generation and launch behavior are unchanged.
 
@@ -56,7 +56,7 @@ The child owns automatic closure. Parent polling and manager refresh observe sta
 ## Messages, resume and turns
 
 - Follow-up messages are bracket-pasted with newlines preserved so multiline prompts submit as one turn. Pi's editor submits with Enter, which steers a busy child; `send` to a running child presses Alt+Enter by default instead, so Pi queues the message as a follow-up.
-- When a child calls Pi's `ask_question`, `child-bootstrap` records `heartbeat.attention` with the prompt and clears it on the matching tool result or the next agent turn. This is the only source of `needs input` presentation.
+- When a child calls Pi's `ask_question`, `child-bootstrap` records `heartbeat.attention` with the prompt and clears it on the matching tool result or the next agent turn. This is the only source of `needs input` presentation. Keep it apart from `openQuestions`, which only Hub's heartbeat publishes and which also holds questionnaires: with `heartbeat.attention` set, `send` pastes its text into the child, and an open option list must not get it.
 - `send` and `resume` continue stopped jobs with saved session metadata; both require a message. Status and wait never restart a child.
 - Resume keeps the child ID, tmux session name, exact Pi session and result history, but transfers parent and Hub ownership to the caller. It reuses the recorded model and thinking level plus the saved agent, system prompt, cwd, nesting and lifecycle configuration, and accepts no launch overrides.
 - Only jobs with recorded `sessionFile`, `sessionId`, resolved model and resolved thinking can resume. Do not scan Pi session storage to discover or backfill older jobs.
@@ -92,6 +92,10 @@ Nested launches are opt-in per parent launch with `allowNestedSubagents`, `neste
 
 ## Agent Hub mirroring
 
+- This package is Hub's paired companion: the only other package that writes Hub's `registry.json`. Change the list format, its write steps or its lock in both packages together.
+- Every list change goes through `updateHubSessions()`, which matches Hub's `updateStore()`: it saves the exact previous text as `registry.json.prev`, syncs files and directory, and writes nothing when nothing changed.
+- A list with an unknown version or shape is never written. The child then runs outside Hub, and a top-level parent with a UI warns once per process; child sessions never do. This must not fail a launch, resume, stop or child teardown. Text that is not JSON still throws.
+- Resume within the same Hub updates the existing row, because Hub keeps its own fields there. Moving to another Hub, or out of Hub, removes the old row if that list's format is known.
 - Mirror rows use the child ID and tmux session name, render under their parent, and keep the title short (`displayName`/`label` when provided, otherwise `agentName`). `taskPreview` belongs in metadata, details and filtering, not in the row title.
 - An Esc-aborted run stays `error` in the producer heartbeat so parent waits return, but the Hub mirror reports `waiting`, like an interrupted Hub parent.
 - See [pi-agent-hub integration](../README.md#pi-agent-hub-integration) for the heartbeat fields.
@@ -115,8 +119,8 @@ Nested launches are opt-in per parent launch with `allowNestedSubagents`, `neste
 - `src/run.ts` — tmux launch/status/cancel/foreground wait behavior, including attention-aware replies to explicit child prompts.
 - `src/tmux.ts` — small tmux command wrapper, including safe paste/send helpers.
 - `src/child-bootstrap.ts` — child-side heartbeat extension; writes per-turn result files plus the latest compatibility `result.md` from final assistant messages, captures message previews, and records/clears explicit question attention.
-- `src/hub-workflow.ts` — maps the child's workflow position, step lens and tool calls onto Hub's heartbeat fields.
-- `src/pi-agent-hub-adapter.ts` — optional dashboard mirroring detection and cleanup.
+- `src/hub-workflow.ts` — maps the child's workflow position, step lens, tool calls and open question onto Hub's heartbeat fields.
+- `src/pi-agent-hub-adapter.ts` — optional Hub mirroring: detection, the format check and all writes to Hub's session list.
 - `test/` — Node test runner tests compiled through TypeScript.
 
 ## Development

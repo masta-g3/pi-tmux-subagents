@@ -3,7 +3,7 @@ import { readFile, writeFile, access, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
-import { detectAgentHubMirror, mirroredTmuxSessionName, mirrorJobToAgentHub, removeMirroredJobs, updateMirroredJobStatus } from "./pi-agent-hub-adapter.js";
+import { detectAgentHubMirror, mirroredTmuxSessionName, mirrorJobToAgentHub, removeHubHeartbeat, removeMirroredJobs, updateMirroredJobStatus } from "./pi-agent-hub-adapter.js";
 import { boundedSystemPromptAppend, buildPiArgs, taskPreview, writePromptFiles } from "./prompt.js";
 import { SYSTEM_PROMPT_APPEND_ENV, TMUX_SESSION_PREFIX } from "./names.js";
 import { agentSystemPath, heartbeatPath, metadataPath, resultPath, stateRoot as defaultStateRoot, turnsPath } from "./paths.js";
@@ -276,7 +276,9 @@ export async function resumeSubagent(root: string, id: string, message: string, 
         allowNestedSubagents: current.allowNestedSubagents,
       });
       args.unshift("--session", current.sessionFile!);
-      if (initial.hubDir) await removeMirroredJobs([initial], initial.hubDir);
+      // In the same Hub the row is updated in place, which keeps the fields Hub owns.
+      if (initial.hubDir && initial.hubDir === mirror?.hubDir) await removeHubHeartbeat(initial.hubDir, initial.id);
+      else if (initial.hubDir) await removeMirroredJobs([initial], initial.hubDir);
       if (mirror) await mirrorJobToAgentHub(current, mirror);
       await newTmuxSession({ tmux, sessionName: current.tmuxSession, cwd: current.cwd, command: piCommand(), args,
         env: childEnvironment(root, current, metadata.systemPromptAppend) });
