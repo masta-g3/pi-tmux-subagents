@@ -11,6 +11,7 @@
 - `send` to a running child no longer fails. It queues the message as a follow-up by default; pass `deliverAs: "steer"` to redirect the current work. A run that handles queued follow-ups saves every answer in its turn result.
 - Agent Hub heartbeats carry the child's workflow position, step lens and tool calls, so Hub can show what a workflow subagent is doing.
 - A crash while updating Agent Hub's registry no longer leaves a lock that blocks Hub, and releasing the lock can no longer delete another process's. Restart running Pi sessions after updating.
+- Stop reading `session-metadata/` files from the retired `pi-session-summary` extension.
 
 ## 0.2.0 - 2026-08-05
 

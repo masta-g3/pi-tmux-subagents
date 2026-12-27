@@ -58,21 +58,6 @@ test("view model groups statuses without heuristic needs-input", () => {
   assert.equal(compactGroupCountSummary(rows), "5 jobs · 1 input · 1 error");
 });
 
-test("view model prefixes fresh stage without overriding attention", () => {
-  const running = status();
-  const attention = status({ job: { ...status().job, id: "attention-child", displayName: "scout-question" }, heartbeat: { ...status().heartbeat!, jobId: "attention-child", attention: { kind: "question", message: "Choose path", updatedAt: 9_500 } } });
-
-  const rows = toSubagentViewRows([running, attention], {
-    now: 10_000,
-    summaries: new Map([[running.job.id, { stage: "testing", status: "Running widget tests", updatedAt: 9_900 }], [attention.job.id, { stage: "testing", status: "Should not win", updatedAt: 9_900 }]]),
-  });
-
-  assert.equal(rows.find((row) => row.id === running.job.id)?.activity, "testing · Running widget tests");
-  assert.equal(rows.find((row) => row.id === running.job.id)?.detailKind, "progress");
-  assert.equal(rows.find((row) => row.id === attention.job.id)?.activity, "Choose path");
-  assert.equal(rows.find((row) => row.id === attention.job.id)?.detailKind, "question");
-});
-
 test("view model keeps nested parent metadata", () => {
   const row = toSubagentViewRows([status({ job: { ...status().job, parentId: "parent-abcdef123456" } })])[0]!;
 

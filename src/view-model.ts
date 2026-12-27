@@ -1,6 +1,4 @@
 import { basename } from "node:path";
-import type { SessionSummaryMetadata } from "./session-summary.js";
-import { isFreshSessionSummary } from "./session-summary.js";
 import type { SubagentStatusResult, TmuxSubagentUsage } from "./types.js";
 
 export type SubagentPresentationGroup = "needsInput" | "running" | "idle" | "done" | "error";
@@ -31,7 +29,6 @@ export interface SubagentViewRow {
 }
 
 export interface SubagentViewModelOptions {
-  summaries?: Map<string, SessionSummaryMetadata>;
   now?: number;
 }
 
@@ -115,26 +112,13 @@ function cleanActivity(text: string | undefined, max = 120): string | undefined 
   return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact;
 }
 
-function stagePrefix(metadata: SessionSummaryMetadata | undefined, now: number): string | undefined {
-  if (!metadata || !isFreshSessionSummary(metadata, now) || !metadata.stage || metadata.stage === "unknown") return undefined;
-  return metadata.stage;
-}
-
-function detailFor(status: SubagentStatusResult, summaries: Map<string, SessionSummaryMetadata>, now: number): { kind: SubagentDetailKind; text: string } {
+function detailFor(status: SubagentStatusResult): { kind: SubagentDetailKind; text: string } {
   if (status.status === "error" || status.job.failed) {
     const error = cleanActivity(status.job.error);
     if (error) return { kind: "error", text: error };
   }
   const attention = status.status !== "stopped" ? cleanActivity(status.heartbeat?.attention?.message) : undefined;
   if (attention) return { kind: "question", text: attention };
-  const metadata = summaries.get(status.job.id);
-  if (metadata && isFreshSessionSummary(metadata, now)) {
-    const semantic = cleanActivity(metadata.status ?? metadata.goal ?? metadata.nextStep);
-    const stage = status.status === "running" || status.status === "starting" ? stagePrefix(metadata, now) : undefined;
-    if (stage && semantic) return { kind: "progress", text: `${stage} · ${semantic}` };
-    if (semantic) return { kind: "progress", text: semantic };
-    if (stage) return { kind: "progress", text: stage };
-  }
   const turn = cleanActivity(status.latestTurn?.messagePreview);
   if (turn) return { kind: "progress", text: turn };
   const result = resultFile(status);
@@ -154,11 +138,10 @@ function rowUpdatedAt(status: SubagentStatusResult): number {
 
 export function toSubagentViewRows(statuses: SubagentStatusResult[], options: SubagentViewModelOptions = {}): SubagentViewRow[] {
   const now = options.now ?? Date.now();
-  const summaries = options.summaries ?? new Map<string, SessionSummaryMetadata>();
   return statuses.map((status) => {
     const group = groupFor(status);
     const state = stateFor(group);
-    const detail = detailFor(status, summaries, now);
+    const detail = detailFor(status);
     const updatedAt = rowUpdatedAt(status);
     return {
       id: status.job.id,

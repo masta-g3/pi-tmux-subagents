@@ -8,7 +8,6 @@ import { renderNotice, renderToolCall, renderToolResult } from "./render.js";
 import { STATUS_KEY } from "./names.js";
 import { stateRoot } from "./paths.js";
 import { DEFAULT_IDLE_TIMEOUT_MS, type DeliverAs, type PendingTurn, SubagentTurnError, cancelSubagent, getSubagentStatus, getSubagentStatuses, readSubagentResult, resumeSubagent, launchSubagent, sendSubagentAttentionReply, sendSubagentMessage, turnState, waitForAnySubagent, waitForSubagent } from "./run.js";
-import { isFreshSessionSummary, readSessionSummaries, SESSION_SUMMARY_STALE_MS, type SessionSummaryMetadata } from "./session-summary.js";
 import { loadJobs, resolveJob } from "./state.js";
 import { createSubagentsLibraryView, formatAgentLibraryList } from "./subagents-library-view.js";
 import { createSubagentsView, type SubagentsViewAction } from "./subagents-view.js";
@@ -84,9 +83,6 @@ let activeViewDispose: (() => void) | undefined;
 const COMPLETION_RETENTION_MS = 10_000;
 const retainedCompletions = new Map<string, { status: SubagentStatusResult; expiresAt: number }>();
 let completionRetentionTimer: NodeJS.Timeout | undefined;
-let summaryCache = new Map<string, SessionSummaryMetadata>();
-let summaryRefreshSequence = 0;
-let summaryExpiryTimer: NodeJS.Timeout | undefined;
 let widgetSuppressionDepth = 0;
 
 function visibleStatuses(now = Date.now()): SubagentStatusResult[] {
@@ -108,14 +104,6 @@ function hasActiveStatuses(): boolean {
     (status === "waiting" && job.idleTimeoutMs !== undefined && (job.autoStopOnComplete !== false || job.idleTimeoutMs > 0)) ||
     (status === "error" && (job.idleTimeoutMs ?? 0) > 0),
   );
-}
-
-function visibleStatusIds(statuses: SubagentStatusResult[]): string[] {
-  return statuses.map((status) => status.job.id).sort();
-}
-
-function sameIds(left: string[], right: string[]): boolean {
-  return left.length === right.length && left.every((id, index) => id === right[index]);
 }
 
 function pruneCompletionRetentions(now = Date.now()) {
@@ -152,40 +140,8 @@ function rememberCompletion(status: SubagentStatusResult, now = Date.now()) {
   scheduleCompletionRetentionClear(now);
 }
 
-function pruneSummaryCache(now = Date.now()) {
-  for (const [id, summary] of summaryCache) {
-    if (!isFreshSessionSummary(summary, now)) summaryCache.delete(id);
-  }
-}
-
-function clearSummaryExpiryTimer() {
-  if (summaryExpiryTimer) clearTimeout(summaryExpiryTimer);
-  summaryExpiryTimer = undefined;
-}
-
-function scheduleSummaryExpiryRefresh(now = Date.now()) {
-  clearSummaryExpiryTimer();
-  pruneSummaryCache(now);
-  const visibleIds = new Set(visibleStatusIds(visibleStatuses(now)));
-  let nextExpiry: number | undefined;
-  for (const [id, summary] of summaryCache) {
-    if (!visibleIds.has(id)) continue;
-    const expiry = summary.updatedAt + SESSION_SUMMARY_STALE_MS + 1;
-    if (expiry <= now) continue;
-    nextExpiry = Math.min(nextExpiry ?? expiry, expiry);
-  }
-  if (nextExpiry === undefined) return;
-  summaryExpiryTimer = setTimeout(() => {
-    summaryExpiryTimer = undefined;
-    pruneSummaryCache();
-    refreshParentStatus();
-    scheduleSummaryExpiryRefresh();
-  }, Math.max(1, nextExpiry - now));
-  summaryExpiryTimer.unref?.();
-}
-
 function applyParentUi() {
-  const rows = toSubagentViewRows(visibleStatuses(), { summaries: summaryCache });
+  const rows = toSubagentViewRows(visibleStatuses());
 
   if (lastStatusText !== undefined) {
     setStatus?.(undefined);
@@ -206,22 +162,11 @@ function suppressAmbientWidget(): () => void {
   };
 }
 
-async function refreshSummaryCacheFor(statuses: SubagentStatusResult[]) {
-  const ids = visibleStatusIds(statuses);
-  const sequence = ++summaryRefreshSequence;
-  const summaries = await readSessionSummaries(ids).catch(() => new Map<string, SessionSummaryMetadata>());
-  if (sequence !== summaryRefreshSequence || !sameIds(ids, visibleStatusIds(visibleStatuses()))) return;
-  summaryCache = summaries;
-  scheduleSummaryExpiryRefresh();
-  refreshParentStatus();
-}
-
 function trackStatus(status: SubagentStatusResult) {
   if (!sessionJobIds.has(status.job.id)) return;
   rememberCompletion(status);
   activeJobs.set(status.job.id, status);
   refreshParentStatus();
-  void refreshSummaryCacheFor(visibleStatuses()).catch(reportRefreshError);
   if (pollRoot) startStatusPolling(pollRoot);
 }
 
@@ -538,7 +483,7 @@ export function parseSubagentsCommand(args: string): ParsedSubagentsCommand {
 }
 
 type RefreshScope = "parent" | "manager";
-type SubagentSnapshot = { statuses: SubagentStatusResult[]; summaries: Map<string, SessionSummaryMetadata>; rows: SubagentViewRow[] };
+type SubagentSnapshot = { statuses: SubagentStatusResult[]; rows: SubagentViewRow[] };
 
 function refreshSubagentSnapshot(root: string, scope: RefreshScope): Promise<SubagentSnapshot> {
   const generation = refreshGeneration;
@@ -550,8 +495,7 @@ function refreshSubagentSnapshot(root: string, scope: RefreshScope): Promise<Sub
     const ids = [...new Set(jobs.map((job) => job.id))];
     const refreshed = await getSubagentStatuses(root, ids, undefined, {registry});
     const statuses = refreshed.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-    const summaries = await readSessionSummaries(statuses.map((status) => status.job.id)).catch(() => new Map<string, SessionSummaryMetadata>());
-    const rows = toSubagentViewRows(statuses, { summaries });
+    const rows = toSubagentViewRows(statuses);
 
     if (generation === refreshGeneration) {
       for (const status of statuses) {
@@ -559,13 +503,11 @@ function refreshSubagentSnapshot(root: string, scope: RefreshScope): Promise<Sub
         rememberCompletion(status);
         activeJobs.set(status.job.id, status);
       }
-      summaryCache = new Map([...summaries].filter(([id]) => sessionJobIds.has(id)));
-      scheduleSummaryExpiryRefresh();
       refreshParentStatus();
       pollRoot = root;
       if (hasActiveStatuses()) startStatusPolling(root);
     }
-    return { statuses, summaries, rows };
+    return { statuses, rows };
   };
 
   const scheduled = refreshQueue.then(run, run);
@@ -887,9 +829,6 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
     notify = undefined;
     widgetSuppressionDepth = 0;
     lastStatusText = undefined;
-    summaryCache = new Map();
-    summaryRefreshSequence++;
-    clearSummaryExpiryTimer();
     clearCompletionRetentionTimer();
     retainedCompletions.clear();
     stopStatusPolling();

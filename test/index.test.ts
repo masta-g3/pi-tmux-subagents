@@ -220,25 +220,21 @@ test("tmux_subagent retains auto-stopped completions briefly and then clears", a
   }
 });
 
-test("tmux_subagent summary widget expires stale summaries while idle", async (t) => {
+test("tmux_subagent widget age keeps updating while idle and stops at shutdown", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 200_000 });
-  const root = mkdtempSync(join(tmpdir(), "pi-tmux-index-summary-expiry-test-"));
+  const root = mkdtempSync(join(tmpdir(), "pi-tmux-index-widget-age-test-"));
   const agentDir = join(root, "agent");
   const state = join(agentDir, "pi-tmux-subagents");
-  const hub = join(root, "hub");
-  const id = "summary-child";
-  const tmuxSession = `pi-tmux-summary-${process.pid}`;
+  const id = "idle-child";
+  const tmuxSession = `pi-tmux-widget-age-${process.pid}`;
   mkdirSync(join(state, "jobs", id), { recursive: true });
-  mkdirSync(join(hub, "session-metadata"), { recursive: true });
   writeFileSync(join(state, "jobs.json"), `${JSON.stringify({
     version: 1,
-    jobs: [{ id, agentName: "scout", displayName: "scout-summary", taskPreview: "Keep summary fallback", cwd: root, tmuxSession, status: "running", resultPath: join(state, "jobs", id, "result.md"), createdAt: 100_000, updatedAt: 100_000, autoStopOnComplete: false }],
+    jobs: [{ id, agentName: "scout", displayName: "scout-idle", taskPreview: "Wait for follow-up", cwd: root, tmuxSession, status: "running", resultPath: join(state, "jobs", id, "result.md"), createdAt: 100_000, updatedAt: 100_000, autoStopOnComplete: false }],
   }, null, 2)}\n`);
   writeFileSync(join(state, "jobs", id, "heartbeat.json"), `${JSON.stringify({ jobId: id, cwd: root, state: "waiting", stateSince: 199_000, updatedAt: 199_000, seenRunning: true }, null, 2)}\n`);
-  writeFileSync(join(hub, "session-metadata", `${id}.json`), `${JSON.stringify({ source: "pi-session-summary", status: "Fresh summary detail", stage: "waiting", updatedAt: 200_000 }, null, 2)}\n`);
 
   const restorePiEnv = isolatePiStateEnv(agentDir);
-  process.env.PI_AGENT_HUB_DIR = hub;
   const handlers = new Map<string, Function>();
   const widgets: WidgetCall[] = [];
   let tool: any;
@@ -255,14 +251,14 @@ test("tmux_subagent summary widget expires stale summaries while idle", async (t
     assert.ok(typeof factory === "function");
     let ageRenders = 0;
     const widget = factory({ requestRender: () => { ageRenders += 1; } }, {});
-    assert.match(widget.render(120).join("\n"), /Fresh summary detail/);
+    const before = widget.render(120).join("\n");
+    assert.match(before, /Wait for follow-up/);
 
     const mounts = widgets.length;
     t.mock.timers.tick(60_002);
     assert.ok(ageRenders > 0);
-    assert.equal(widgets.length, mounts, "summary changes must not replace the widget");
-    assert.doesNotMatch(widget.render(120).join("\n"), /Fresh summary detail/);
-    assert.match(widget.render(120).join("\n"), /Keep summary fallback/);
+    assert.equal(widgets.length, mounts, "age changes must not replace the widget");
+    assert.notEqual(widget.render(120).join("\n"), before);
     await handlersShutdown(handlers);
     const rendersAfterShutdown = ageRenders;
     t.mock.timers.tick(60_000);
@@ -671,20 +667,18 @@ test("subagents manager reopens after dialog actions but attach exits to the edi
   }
 });
 
-test("open manager refreshes live metadata in place and disposes its timer", async () => {
+test("open manager refreshes live activity in place and disposes its timer", async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-tmux-index-manager-live-test-"));
   const agentDir = join(root, "agent");
   const state = join(agentDir, "pi-tmux-subagents");
-  const hub = join(root, "hub");
   const id = "live-child";
   const tmuxSession = `pi-tmux-manager-live-${process.pid}`;
   mkdirSync(state, { recursive: true });
-  mkdirSync(join(hub, "session-metadata"), { recursive: true });
   writeFileSync(join(state, "jobs.json"), `${JSON.stringify({ version: 1, jobs: [] }, null, 2)}\n`);
-  const metadataPath = join(hub, "session-metadata", `${id}.json`);
+  const turnsDir = join(state, "jobs", id, "turns");
+  const writeTurn = (messagePreview: string) => writeFileSync(join(turnsDir, "turns.json"), `${JSON.stringify({ version: 1, turns: [{ index: 1, status: "waiting", startedAt: 1, completedAt: 2, resultPath: join(turnsDir, "001-result.md"), messagePreview }] })}\n`);
 
   const restorePiEnv = isolatePiStateEnv(agentDir);
-  process.env.PI_AGENT_HUB_DIR = hub;
   try {
     let command: any;
     let component: any;
@@ -701,22 +695,22 @@ test("open manager refreshes live metadata in place and disposes its timer", asy
     assert.ok(component, "manager component did not mount");
     assert.match(component.render(100).join("\n"), /No tmux subagent jobs/);
 
-    mkdirSync(join(state, "jobs", id), { recursive: true });
+    mkdirSync(turnsDir, { recursive: true });
     writeFileSync(join(state, "jobs.json"), `${JSON.stringify({
       version: 1,
       jobs: [{ id, agentName: "scout", displayName: "scout-live", taskPreview: "Fallback task", cwd: root, tmuxSession, status: "running", resultPath: join(state, "jobs", id, "result.md"), createdAt: Date.now() - 10_000, updatedAt: Date.now() - 1_000, autoStopOnComplete: false }],
     }, null, 2)}\n`);
     writeFileSync(join(state, "jobs", id, "heartbeat.json"), `${JSON.stringify({ jobId: id, cwd: root, state: "running", stateSince: Date.now() - 10_000, updatedAt: Date.now() - 1_000, seenRunning: true }, null, 2)}\n`);
-    writeFileSync(metadataPath, `${JSON.stringify({ source: "pi-session-summary", status: "Manual status", stage: "testing", updatedAt: Date.now() }, null, 2)}\n`);
+    writeTurn("First reply");
     createTmuxSession(tmuxSession);
     component.handleInput("R");
     await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.match(component.render(100).join("\n"), /testing · Manual status/);
+    assert.match(component.render(100).join("\n"), /First reply/);
 
-    writeFileSync(metadataPath, `${JSON.stringify({ source: "pi-session-summary", status: "Updated status", stage: "reviewing", updatedAt: Date.now() }, null, 2)}\n`);
+    writeTurn("Second reply");
     await new Promise((resolve) => setTimeout(resolve, 3_100));
     for (let index = 0; index < 20; index += 1) await waitImmediate();
-    assert.match(component.render(100).join("\n"), /reviewing · Updated status/);
+    assert.match(component.render(100).join("\n"), /Second reply/);
 
     await handlersShutdown(handlers);
     const rendersBeforeClose = renders;

@@ -35,17 +35,15 @@ test("ambient widget renders one compact routine row without mode chrome", () =>
   const running = status("scout-auth", {
     heartbeat: { ...status("scout-auth").heartbeat!, updatedAt: 9_000 },
   });
-  const rows = toSubagentViewRows([running], {
-    now: 10_000,
-    summaries: new Map([[running.job.id, { stage: "implementing", status: "Updating widget tests", updatedAt: 9_900 }]]),
-  });
+  running.job.taskPreview = "Updating widget tests";
+  const rows = toSubagentViewRows([running], { now: 10_000 });
   const widget = createSubagentsWidget(rows, plainTheme, () => 10_000);
   const output = widget.render(100).join("\n");
 
   assert.match(output, /^─ Subagents ─+ 1 running ─$/m);
   assert.equal(visibleWidth(widget.render(100)[0]!), 100);
   assert.equal(widget.render(100).length, 2);
-  assert.match(output, /scout-auth\s+implementing · Updating widget tests\s+9s/);
+  assert.match(output, /scout-auth\s+Updating widget tests\s+9s/);
   assert.doesNotMatch(output, /background|tree|details|peek|╰─|⎿/);
 });
 
