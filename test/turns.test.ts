@@ -16,7 +16,8 @@ type Child = {
 async function withSession(fn: (session: {
   call(args: Record<string, unknown>, onUpdate?: (result: any) => void): Promise<any>;
   child(id: string, options?: Record<string, unknown>): Child;
-  start(entries?: unknown[]): Promise<void>;
+  start(entries?: unknown[], branch?: unknown[]): Promise<void>;
+  emit(event: string, data?: unknown): Promise<void>;
   job(id: string): any;
   notices: any[];
   idle: { value: boolean };
@@ -41,9 +42,9 @@ async function withSession(fn: (session: {
   const handlers = new Map<string, Function>();
   const notices: any[] = [];
   const idle = { value: true };
-  let entries: unknown[] = [];
+  let entries: unknown[] = [], branch: unknown[] = [];
   let tool: any;
-  const ctx = { cwd: root, mode, isIdle: () => idle.value, sessionManager: { getEntries: () => entries, getSessionId: () => "session-1" }, ui: {} };
+  const ctx = { cwd: root, mode, isIdle: () => idle.value, sessionManager: { getEntries: () => entries, getBranch: () => branch, getSessionId: () => "session-1" }, ui: {} };
   extension({
     on(name: string, handler: Function) { handlers.set(name, handler); },
     registerTool(def: any) { tool = def; },
@@ -78,7 +79,8 @@ async function withSession(fn: (session: {
     await fn({
       call: (args, onUpdate) => tool.execute("call", args, undefined, onUpdate, ctx),
       child,
-      async start(next = []) { entries = next; await handlers.get("session_start")?.({}, ctx); },
+      async start(next = [], current = next) { entries = next; branch = current; await handlers.get("session_start")?.({ reason: "reload" }, ctx); },
+      async emit(event, data = {}) { await handlers.get(event)?.(data, ctx); },
       job: (id) => JSON.parse(readFileSync(jobsPath, "utf8")).jobs.find((job: any) => job.id === id),
       notices,
       idle,
@@ -135,6 +137,53 @@ test("a child that stops early does not repeat its previous reply", async () => 
   await until(() => notices.length === 1);
   assert.match(notices[0].content, /stopped before completing the requested turn/);
   assert.doesNotMatch(notices[0].content, /Reply 1|001-result/);
+}));
+
+test("a parallel timeout recorded after a successful wait cannot resurrect the turn", async () => withSession(async ({ start, call, job, child }) => {
+  child("done").finish(1);
+  const target = job("done");
+  const entries = [
+    { type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "tmux_subagent", id: "launch", arguments: { agent: "worker", task: "Run" } }] } },
+    { type: "message", message: { role: "toolResult", toolName: "tmux_subagent", toolCallId: "launch", details: { ...target, pendingTurn: 0 } } },
+    { type: "message", message: { role: "assistant", content: ["success", "timeout"].map(id => ({ type: "toolCall", name: "tmux_subagent", id, arguments: { action: "wait", childId: "done" } })) } },
+    { type: "message", message: { role: "toolResult", toolName: "tmux_subagent", toolCallId: "success", details: { job: target, latestTurn: { index: 1 } } } },
+    { type: "message", message: { role: "toolResult", toolName: "tmux_subagent", toolCallId: "timeout", isError: true, details: { job: target, pendingTurn: 0 } } },
+  ];
+  await start(entries);
+  assert.match(textOf(await call({ action: "wait", timeoutMs: 500 })), /No running/);
+}));
+
+test("an unreadable result remains available for the next wait", async () => withSession(async ({ call, child, job }) => {
+  const worker = child("retry-read");
+  await call({ action: "send", childId: "retry-read", message: "Run" });
+  worker.finish(1);
+  const file = join(job("retry-read").resultPath, "..", "turns", "001-result.md");
+  await rm(file);
+  mkdirSync(file);
+  assert.equal((await call({ action: "wait", timeoutMs: 1000 })).isError, true);
+  await rm(file, { recursive: true });
+  writeFileSync(file, "Recovered");
+  assert.match(textOf(await call({ action: "wait", timeoutMs: 1000 })), /Recovered/);
+}));
+
+test("parallel waits claim distinct failures and replies", async () => withSession(async ({ call, child }) => {
+  const workers = ["first", "second", "third"].map(id => child(id));
+  for (const id of ["first", "second", "third"]) await call({ action: "send", childId: id, message: "Run" });
+  workers[0]!.heartbeat("error", { message: "rate limit" });
+  workers[1]!.finish(1);
+  workers[2]!.finish(1);
+  const results = await Promise.all(workers.map(() => call({ action: "wait", timeoutMs: 2000 })));
+  assert.deepEqual(results.map(r => r.details.job.id).sort(), ["first", "second", "third"]);
+  assert.match(results.map(textOf).join(" "), /rate limit/);
+}));
+
+test("a stopped child with a known current failure explains it", async () => withSession(async ({ call, child }) => {
+  const worker = child("closed", { idleTimeoutMs: undefined });
+  await call({ action: "send", childId: "closed", message: "Run" });
+  worker.heartbeat("error", { message: "rate limit" });
+  await call({ action: "status", childId: "closed" });
+  worker.heartbeat("shutdown");
+  assert.match(textOf(await call({ action: "wait", timeoutMs: 1500 })), /rate limit/);
 }));
 
 test("a failure names its reason once and does not block later waits", async () => withSession(async ({ call, child }) => {
@@ -269,7 +318,86 @@ test("a reload delivers a pending notice but not a delivered or forked one", asy
   assert.doesNotMatch(notices[0].content, /from (delivered|forked)/);
 }));
 
-for (const options of [{ mode: "print" }, { nested: true }]) {
+test("only a supervised worker can ask its parent", async () => withSession(async ({ child, call }) => {
+  child("parent", { notifySession: "owner" });
+  const asked = await call({ action: "ask_parent", message: "Keep alias?" });
+  assert.equal(asked.details.parentQuestion, "Keep alias?");
+  assert.equal((await call({ action: "ask_parent", message: " " })).isError, true);
+}, { nested: true }));
+
+test("unsupervised questions fail without prompting a human", async () => withSession(async ({ call, child }) => {
+  child("parent");
+  const result = await call({ action: "ask_parent", message: "Keep alias?" });
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /blocker/);
+}, { nested: true }));
+
+test("a manual wait returns a decision request once; send waits for a fresh answer", async () => withSession(async ({ call, child, start, notices }) => {
+  await start();
+  const { details: { id } } = await call({ agent: "scout", task: "Look" });
+  const worker = child(id);
+  worker.heartbeat("running", { attention: { kind: "question", message: "Keep alias?", updatedAt: 101 } });
+  const question = await call({ action: "wait", timeoutMs: 500 });
+  assert.match(textOf(question), /Keep alias/);
+  assert.equal(question.details.pendingTurn, 0);
+  const answer = call({ action: "send", childId: id, message: "Yes", wait: true, timeoutMs: 5000 });
+  later(350, () => worker.finish(1, "Kept alias"));
+  assert.match(textOf(await answer), /Kept alias/);
+  assert.equal(notices.length, 0);
+}));
+
+test("a supervisor awaiting its parent stays paused on reload and follows tree changes", async () => withSession(async ({ child, job, start, emit, notices }) => {
+  child("worker", { notifySession: "session-1", parentId: "parent" }).finish(1);
+  const branch = [
+    { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "launch", name: "tmux_subagent", arguments: { agent: "scout", task: "Look" } }] } },
+    { type: "message", message: { role: "toolResult", toolName: "tmux_subagent", toolCallId: "launch", details: { ...job("worker"), pendingTurn: 0 } } },
+    { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "ask", name: "tmux_subagent", arguments: { action: "ask_parent" } }] } },
+    { type: "message", message: { role: "toolResult", toolName: "tmux_subagent", toolCallId: "ask", details: { parentQuestion: "Which?" } } },
+  ];
+  await start([...branch], branch);
+  await new Promise(resolve => setTimeout(resolve, 2250));
+  assert.equal(notices.length, 0);
+  branch.splice(2);
+  await emit("session_tree");
+  await until(() => notices.length === 1);
+  assert.match(notices[0].content, /Reply 1 from worker/);
+}, { nested: true }));
+
+test("nested reload continues a delivered notice without resending it or using another branch", async () => withSession(async ({ start, notices }) => {
+  const branch = [{ type: "custom_message", customType: "tmux-subagent-notice", details: { children: [{ job: { id: "a", notifySession: "session-1" }, status: "waiting", latestTurn: { index: 1 } }] } }];
+  await start([...branch, { type: "message", message: { role: "assistant", stopReason: "stop", content: [] } }], branch);
+  await until(() => notices.length === 1);
+  assert.equal(notices[0].options.triggerTurn, true);
+  assert.notEqual(notices[0].customType, "tmux-subagent-notice");
+}, { nested: true }));
+
+for (const reason of ["error", "aborted"]) test(`parent ${reason} holds notices until next start`, async () => withSession(async ({ start, emit, call, child, notices }) => {
+  await start();
+  const launched = await call({ agent: "scout", task: "Test" });
+  await emit("agent_end", { messages: [{ role: "assistant", stopReason: reason }] });
+  await emit("agent_settled", { aborted: reason === "aborted" });
+  child(launched.details.id).finish(1);
+  await new Promise(resolve => setTimeout(resolve, 2250));
+  assert.equal(notices.length, 0);
+  await emit("agent_start");
+  await emit("agent_end", { messages: [] });
+  await emit("agent_settled");
+  await until(() => notices.length === 1);
+}));
+
+for (const options of [{ mode: "tui" }, { mode: "rpc" }, { nested: true }]) {
+  test(`automatic delegation: ${JSON.stringify(options)}`, async () => withSession(async ({ call, child, job, start, notices }) => {
+    await start();
+    const launched = await call({ agent: "scout", task: "Look" });
+    assert.match(textOf(launched), /You will be notified/);
+    assert.equal(job(launched.details.id).notifySession, "session-1");
+    child(launched.details.id).finish(1, "Checked");
+    await until(() => notices.length === 1);
+    assert.match(notices[0].content, /Checked/);
+  }, options));
+}
+
+for (const options of [{ mode: "print" }]) {
   test(`notify is refused where ending the turn ends the work: ${JSON.stringify(options)}`, async () => withSession(async ({ call }) => {
     const result = await call({ agent: "scout", task: "Look", notify: true });
     assert.equal(result.isError, true);

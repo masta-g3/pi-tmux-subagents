@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { ACTIVITY_RECENT_MAX, hubAction, hubQuestion, hubWorkflowFields, loggedTool, type HubAction, type HubQuestion } from "./hub-workflow.js";
 import { heartbeatPath, turnResultPath, turnsPath } from "./paths.js";
+import { turnHistory } from "./turn-history.js";
 import { hasOpenDescendants, finalizeStoppedSubagents } from "./run.js";
 import { loadJobs, saveJobs, withStateLock } from "./state.js";
 import type { ThinkingLevel, TmuxSubagentAttention, TmuxSubagentHeartbeat, TmuxSubagentJob, TmuxSubagentTurnsRegistry, TmuxSubagentUsage } from "./types.js";
@@ -187,6 +188,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   let runUsageBaseline: TmuxSubagentUsage | undefined;
   let runActive = false;
   let attention: TmuxSubagentAttention | undefined;
+  let parentQuestion: TmuxSubagentAttention | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let heartbeatQueue: Promise<void> = Promise.resolve();
   let pendingMessages: MessageLike[] | undefined;
@@ -366,7 +368,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
       }
     }
     if (lifetimeJob.accountingVersion === 1) settlePersistedUsage(ctx as PiContext);
-    await heartbeat("waiting", ctx as PiContext);
+    await heartbeat(runActive ? "running" : "waiting", ctx as PiContext);
     // Ticks are single-flight so retries under lock contention never pile up behind each other.
     let tickInFlight = false;
     let heartbeatFailing = false;
@@ -395,7 +397,7 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   });
   pi.on("agent_start", async (_event, ctx) => {
     pendingMessages = undefined;
-    attention = undefined;
+    parentQuestion = attention = undefined;
     openQuestions.clear();
     idleSince = undefined;
     interrupted = false;
@@ -449,6 +451,12 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
   pi.on("tool_result", async (event, ctx) => {
     const toolCallId = extractToolCallId(event);
     if (toolCallId) openQuestions.delete(toolCallId);
+    const question = event.toolName === "tmux_subagent" && (event.details as { parentQuestion?: string } | undefined)?.parentQuestion;
+    if (question && !event.isError) {
+      // Only a successful ask carries this marker. Publish once Enter can start a continuation.
+      parentQuestion = { kind: "question", message: question, updatedAt: Date.now(), toolCallId };
+      return;
+    }
     if (!attention || (attention.toolCallId && toolCallId && attention.toolCallId !== toolCallId)) return;
     attention = undefined;
     await heartbeat(currentState, ctx as PiContext);
@@ -488,8 +496,23 @@ export default function tmuxSubagentChildBootstrap(pi: ExtensionAPI) {
       return;
     }
     try {
-      const resultPath = process.env.PI_SUBAGENT_RESULT_PATH;
+      if (parentQuestion) {
+        attention = parentQuestion;
+        await heartbeat("running", ctx);
+        return;
+      }
+      // Snapshot before yielding: a notice dispatched during settlement belongs to the next run.
+      const session = ctx.sessionManager?.getSessionId?.();
+      if (session && (lifetimeJob?.allowNestedSubagents || !lifetimeJob)) {
+        const history = turnHistory(ctx.sessionManager.getBranch(), session);
+        if (history.needsContinuation) return;
+        if (history.pending.size) {
+          const { jobs } = await loadJobs(stateRoot);
+          if (jobs.some(job => job.parentId === jobId && job.notifySession === session && history.pending.has(job.id))) return;
+        }
+      }
       const turnUsage = lifetimeJob?.accountingVersion === 1 ? latestUsage : aggregateUsage(messages);
+      const resultPath = process.env.PI_SUBAGENT_RESULT_PATH;
       const usage = resultPath ? await withCurrentExecution(() => writeTurnResult(
         stateRoot, jobId, resultPath, messages, turnUsage,
         lifetimeJob?.accountingVersion === 1 ? lifetimeUsage : undefined, executionId,

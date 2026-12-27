@@ -3,7 +3,10 @@
 ## Unreleased
 
 - A child whose run failed closes after its idle window (15 minutes by default) instead of staying open until stopped. It still reports the failure, and `resume` continues it. `idleTimeoutMs: 0` keeps it open. Applies to children launched from now on.
-- A background launch wakes the parent with the child's reply when it finishes, fails or asks a question, instead of making it wait or poll. Pass `notify: false` to launch without the notice.
+- Interactive and RPC launches now return immediately and notify the parent by default. Pass `background: false` for the previous inline behavior. Print defaults are unchanged.
+- Nested supervisors handle worker reports before publishing their own result. A supervised worker can use `ask_parent` for decisions; the supervisor answers with `send`.
+- `thinking` overrides the reasoning level for one launch, including a model suffix.
+- Parallel waits for any child no longer consume the same report, and a late timeout cannot restore it on reload.
 - A child that saves its reply and closes while the parent reads its status is no longer reported as stopped without a reply.
 - `wait` in the same message as `send` or `resume` returns the new turn, not the previous reply, and `wait` without a `childId` includes the child just messaged.
 - A failed child reports its reason, once. An old failure no longer blocks later waits or answers a new message.
