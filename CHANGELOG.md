@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In print sessions, background launches and follow-ups now say that no notice will come and to use `wait` before finishing.
 - A child whose run failed closes after its idle window (15 minutes by default) instead of staying open until stopped. It still reports the failure, and `resume` continues it. `idleTimeoutMs: 0` keeps it open. Applies to children launched from now on.
 - Interactive and RPC launches now return immediately and notify the parent by default. Pass `background: false` for the previous inline behavior. Print defaults are unchanged.
 - Nested supervisors handle worker reports before publishing their own result. A supervised worker can use `ask_parent` for decisions; the supervisor answers with `send`.

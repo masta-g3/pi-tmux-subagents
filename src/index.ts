@@ -985,8 +985,10 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
       };
 
       const session = noticeSession(ctx);
-      const nextStep = (job: TmuxSubagentJob) => session && job.notifySession === session
-        ? "You will be notified when it finishes, fails or asks a question." : "Use wait for its next turn.";
+      const nextStep = (job: TmuxSubagentJob) => !session
+        ? "No notice will come: this session ends with your turn. Use wait for the result before you finish."
+        : job.notifySession === session
+          ? "You will be notified when it finishes, fails or asks a question." : "Use wait for its next turn.";
       const showProgress = onUpdate && ((status: SubagentStatusResult) => {
         trackStatus(status);
         onUpdate(text(formatAgentStatus(status), status));
@@ -1146,7 +1148,7 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
         return reply([
           `Launched ${jobDisplayName(job)}${job.displayName ? ` (${job.agentName})` : ""} as ${job.id}`,
           `state: ${job.status}`,
-          ...(notifies ? [nextStep(job)] : []),
+          ...(notifies || !session ? [nextStep(job)] : []),
         ].join("\n"), { ...job, pendingTurn: 0 });
       }
 

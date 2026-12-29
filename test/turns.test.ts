@@ -262,6 +262,7 @@ test("a background launch notifies unless told not to", async () => withSession(
   const silent = await call({ agent: "scout", task: "Look", label: "silent", background: true, notify: false });
   assert.match(textOf(byDefault), /You will be notified/);
   assert.doesNotMatch(textOf(silent), /You will be notified/);
+  assert.doesNotMatch(textOf(silent), /ends with your turn/);
   assert.deepEqual([job(byDefault.details.id).notifySession, job(silent.details.id).notifySession], ["session-1", undefined]);
   child(silent.details.id).finish(1, "Silent reply");
   child(byDefault.details.id).heartbeat("error", { message: "Your credit balance is too low" });
@@ -405,5 +406,6 @@ for (const options of [{ mode: "print" }]) {
     const launched = await call({ agent: "scout", task: "Look", background: true });
     assert.notEqual(launched.isError, true, "a plain background launch still works");
     assert.doesNotMatch(textOf(launched), /You will be notified/);
+    assert.match(textOf(launched), /ends with your turn[\s\S]*Use wait/);
   }, options));
 }
