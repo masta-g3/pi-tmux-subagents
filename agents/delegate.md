@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Lightweight general-purpose helper that inherits the parent model for focused delegated tasks
+description: Lightweight general-purpose helper that uses Pi's default model for focused delegated tasks
 tools: read, bash, edit, write
 systemPromptMode: append
 inheritProjectContext: true

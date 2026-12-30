@@ -1,6 +1,8 @@
 # pi-tmux-subagents
 
-Pi extension for launching Markdown-defined subagents as real tmux-backed Pi sessions. Use it to delegate focused coding-agent tasks to parallel child Pi sessions, track their results, and optionally mirror them inside `pi-agent-hub`.
+Let your Pi agent hand tasks to other Pi agents. Each subagent is a real Pi session in tmux, so several can work at once, and you can watch, answer or stop each one.
+
+You define agents in Markdown files, or use the four that come with the package. It works alone, and [pi-agent-hub](https://github.com/masta-g3/pi-agent-hub) can show the subagents under the session that started them.
 
 ## Requirements
 
@@ -10,6 +12,8 @@ Pi extension for launching Markdown-defined subagents as real tmux-backed Pi ses
 
 ## Install
 
+**Use subagents only in projects you trust.** Each one starts with Pi's `--approve` flag, which trusts the project's own Pi files for that run. All built-in agents can run shell commands, including `scout`, which is only told not to change files.
+
 Install from npm:
 
 ```bash
@@ -18,17 +22,25 @@ pi install npm:pi-tmux-subagents
 
 Reload or restart parent Pi sessions after installing or updating. Running children keep their loaded code; finish or stop them before relaunching to use an update.
 
-Local development install:
+## Quick start
 
-```bash
-git clone https://github.com/masta-g3/pi-tmux-subagents.git
-cd pi-tmux-subagents
-npm install
-npm test
-pi install "$PWD"
+Ask your agent in plain words. If you do not use OpenAI Codex in Pi, say `delegate` instead of `scout`:
+
+```text
+Use a scout subagent to find where login errors are handled.
 ```
 
-Re-run `npm run build` after local changes, then run `/reload` or restart the parent Pi session. Reloading a child does not update the parent's widget or manager. If both `npm:pi-tmux-subagents` and a local-path install are enabled, the npm-installed copy self-disables so the local checkout can register `tmux_subagent` without a duplicate-tool conflict.
+The subagent starts in its own tmux session, and you can keep working. A small list below the editor shows what it is doing. When it finishes, its answer goes back to your agent.
+
+Press `Alt+S` or run `/subagents` to see all subagents, answer their questions, read results or stop them.
+
+### Choose models
+
+`scout`, `supervisor` and `worker` use OpenAI Codex models, so **they need an OpenAI Codex login in Pi**. Without one, you can:
+
+- ask for `delegate`, which uses Pi's default model
+- name a model in your request, such as "use a scout with model `provider/model`"
+- make your own `scout.md` in `~/.pi/agent/agents/` with another model. It replaces the built-in one. See [Agent files](#agent-files)
 
 ## Agent files
 
@@ -37,7 +49,7 @@ The package ships with four built-in agents:
 - `scout` — fast read-only codebase recon, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
 - `supervisor` — runs and monitors long-running jobs, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
 - `worker` — focused implementation agent, pinned to `openai-codex/gpt-6.3-astra` with medium thinking.
-- `delegate` — lightweight general helper that inherits the parent model.
+- `delegate` — lightweight general helper that sets no model, so it uses Pi's default model.
 
 Subagent final answers are captured automatically into the control-plane result files; agents only need `edit`/`write` tools when their task should modify or create project files.
 
@@ -73,6 +85,8 @@ You are a focused scouting agent. Report findings clearly and stop.
 `thinking` accepts `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. The launcher passes the selected value explicitly with `--thinking`, including `off`. A recognized thinking suffix on `model`, such as `openai-codex/gpt-6.3-astra:high`, takes precedence over the separate `thinking` field; the suffix is removed from the model argument and passed as the thinking level. An unrecognized suffix remains part of the model name.
 
 ## Tool usage
+
+Your agent calls this tool for you. This section is the full reference.
 
 Interactive and RPC launches return immediately by default. Do other work or end your turn: a report wakes you when the child finishes, fails or asks for a decision. For an inline answer, pass `background: false`. Print mode still waits by default.
 
@@ -251,7 +265,7 @@ State is stored in `PI_TMUX_SUBAGENTS_DIR`, or `<PI_CODING_AGENT_DIR>/pi-tmux-su
 
 ## pi-agent-hub integration
 
-The extension is standalone. When launched from a managed `pi-agent-hub` parent with `PI_AGENT_HUB_DIR` and `PI_AGENT_HUB_SESSION_ID`, it mirrors child rows into the hub registry and writes dashboard-compatible heartbeats. Without those env vars, no hub state is created or required.
+The extension is standalone. When launched from a managed [pi-agent-hub](https://github.com/masta-g3/pi-agent-hub) parent with `PI_AGENT_HUB_DIR` and `PI_AGENT_HUB_SESSION_ID`, it mirrors child rows into the hub registry and writes dashboard-compatible heartbeats. Without those env vars, no hub state is created or required.
 
 The hub heartbeat also carries what the child is working on, in Hub's producer-neutral fields:
 
@@ -264,8 +278,20 @@ These fields go only to Hub's heartbeat, with one exception: the internal job he
 
 ## Development
 
+Install from a local checkout:
+
 ```bash
+git clone https://github.com/masta-g3/pi-tmux-subagents.git
+cd pi-tmux-subagents
 npm install
 npm test
-npm publish --dry-run
+pi install "$PWD"
 ```
+
+Re-run `npm run build` after local changes, then run `/reload` or restart the parent Pi session. Reloading a child does not update the parent's widget or manager. If both `npm:pi-tmux-subagents` and a local-path install are enabled, the npm-installed copy self-disables so the local checkout can register `tmux_subagent` without a duplicate-tool conflict.
+
+Check the package before a release with `npm publish --dry-run`.
+
+## License
+
+[MIT](LICENSE)
