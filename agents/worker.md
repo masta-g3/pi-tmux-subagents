@@ -1,7 +1,7 @@
 ---
 name: worker
 description: Focused implementation agent for small, approved coding tasks
-model: openai-codex/gpt-6.3-astra
+model: openai-codex/gpt-6.3-astra, claude-code/claude-opus-5-6, anthropic/claude-opus-5-6
 thinking: medium
 tools: read, bash, edit, write
 systemPromptMode: replace

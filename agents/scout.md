@@ -1,7 +1,7 @@
 ---
 name: scout
 description: Fast read-only codebase evidence gathering; not for analysis or decisions
-model: openai-codex/gpt-6.1-terra
+model: openai-codex/gpt-6.1-terra, claude-code/claude-haiku-5-5, anthropic/claude-haiku-5-5
 thinking: medium
 tools: read, bash
 systemPromptMode: replace

@@ -24,7 +24,7 @@ Reload or restart parent Pi sessions after installing or updating. Running child
 
 ## Quick start
 
-Ask your agent in plain words. If you do not use OpenAI Codex in Pi, say `delegate` instead of `scout`:
+Ask your agent in plain words. If you use neither OpenAI Codex nor Claude in Pi, say `delegate` instead of `scout`:
 
 ```text
 Use a scout subagent to find where login errors are handled.
@@ -36,7 +36,16 @@ Press `Alt+S` or run `/subagents` to see all subagents, answer their questions, 
 
 ### Choose models
 
-`scout`, `supervisor` and `worker` use OpenAI Codex models, so **they need an OpenAI Codex login in Pi**. Without one, you can:
+`scout`, `supervisor` and `worker` each list a few models and use the first one you have a login or API key for in Pi:
+
+| Agent | OpenAI Codex | Claude |
+| --- | --- | --- |
+| `scout`, `supervisor` | `gpt-6.1-terra` | `claude-haiku-5-5` |
+| `worker` | `gpt-6.3-astra` | `claude-opus-5-6` |
+
+Claude models work through the `claude-code` provider, which comes from a separate Pi package, or Pi's own `anthropic` provider. If both are set up, `claude-code` is used. An Anthropic API key is billed for what you use.
+
+With neither login, the launch stops and says so. To use another model:
 
 - ask for `delegate`, which uses Pi's default model
 - name a model in your request, such as "use a scout with model `provider/model`"
@@ -46,10 +55,12 @@ Press `Alt+S` or run `/subagents` to see all subagents, answer their questions, 
 
 The package ships with four built-in agents:
 
-- `scout` — fast read-only codebase recon, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
-- `supervisor` — runs and monitors long-running jobs, pinned to `openai-codex/gpt-6.1-terra` with medium thinking.
-- `worker` — focused implementation agent, pinned to `openai-codex/gpt-6.3-astra` with medium thinking.
+- `scout` — fast read-only codebase recon with medium thinking.
+- `supervisor` — runs and monitors long-running jobs with medium thinking.
+- `worker` — focused implementation agent with medium thinking.
 - `delegate` — lightweight general helper that sets no model, so it uses Pi's default model.
+
+[Choose models](#choose-models) lists their models.
 
 Subagent final answers are captured automatically into the control-plane result files; agents only need `edit`/`write` tools when their task should modify or create project files.
 
@@ -81,6 +92,8 @@ inheritSkills: false
 
 You are a focused scouting agent. Report findings clearly and stop.
 ```
+
+`model` takes one model or a comma-separated list, such as `openai-codex/gpt-6.1-terra, anthropic/claude-haiku-5-5`. The first one with a login or API key in Pi is used; a model that your Pi version does not list yet is tried last. Write each as `provider/model`. The choice is made at launch: a child does not change model later if it reaches a usage limit.
 
 `thinking` accepts `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. The launcher passes the selected value explicitly with `--thinking`, including `off`. A recognized thinking suffix on `model`, such as `openai-codex/gpt-6.3-astra:high`, takes precedence over the separate `thinking` field; the suffix is removed from the model argument and passed as the thinking level. An unrecognized suffix remains part of the model name.
 

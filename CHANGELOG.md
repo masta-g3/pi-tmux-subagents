@@ -9,6 +9,7 @@
 - A child whose run failed closes after its idle window (15 minutes by default) instead of staying open until stopped. It still reports the failure, and `resume` continues it. `idleTimeoutMs: 0` keeps it open. Applies to children launched from now on.
 - Interactive and RPC launches now return immediately and notify the parent by default. Pass `background: false` for the previous inline behavior. Print defaults are unchanged.
 - Nested supervisors handle worker reports before publishing their own result. A supervised worker can use `ask_parent` for decisions; the supervisor answers with `send`.
+- An agent's `model` can list several models, and the first one with a login is used. `scout`, `supervisor` and `worker` now work with a Codex or a Claude login. Without a usable model the launch fails at once and says why, instead of leaving a child that never starts.
 - `thinking` overrides the reasoning level for one launch, including a model suffix.
 - Parallel waits for any child no longer consume the same report, and a late timeout cannot restore it on reload.
 - A child that saves its reply and closes while the parent reads its status is no longer reported as stopped without a reply.

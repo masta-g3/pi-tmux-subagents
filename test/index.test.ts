@@ -964,6 +964,18 @@ test("tmux_subagent launch applies model and lifetime overrides", async () => {
     assert.match(readFileSync(logPath, "utf8"), /'--model' 'openai-codex\/gpt-5\.6-sol' '--thinking' 'medium'/);
     await tool.execute("override", { agent: "scout", task: "Review", model: "openai/test:low", thinking: "high", background: true }, undefined, undefined, { cwd: root });
     assert.match(readFileSync(logPath, "utf8"), /'--model' 'openai\/test' '--thinking' 'high'/);
+
+    const loggedInTo = (...providers: string[]) => ({ cwd: root, modelRegistry: {
+      find: (provider: string, id: string) => ({ provider, id }),
+      hasConfiguredAuth: (model: { provider: string }) => providers.includes(model.provider),
+    } });
+    const claude = await tool.execute("fallback", { agent: "scout", task: "Inspect", background: true }, undefined, undefined, loggedInTo("anthropic"));
+    assert.equal(claude.details.model, "anthropic/claude-haiku-5-5");
+    const launches = readFileSync(logPath, "utf8");
+    const none = await tool.execute("no-login", { agent: "scout", task: "Inspect", background: true }, undefined, undefined, loggedInTo());
+    assert.equal(none.isError, true);
+    assert.match(none.content[0].text, /openai-codex\/gpt-6\.1-terra, claude-code\/claude-haiku-5-5, anthropic\/claude-haiku-5-5.*\/login/s);
+    assert.equal(readFileSync(logPath, "utf8"), launches);
   } finally {
     await handlersShutdown(handlers);
     restorePiEnv();

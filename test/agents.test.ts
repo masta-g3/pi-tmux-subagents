@@ -51,7 +51,7 @@ test("discoverAgents includes builtins and lets user agents override them", asyn
   try {
     const agents = discoverAgents(home, "user").agents;
     assert.equal(agents.find((agent) => agent.name === "delegate")?.source, "builtin");
-    assert.equal(agents.find((agent) => agent.name === "worker")?.model, "openai-codex/gpt-6.3-astra");
+    assert.equal(agents.find((agent) => agent.name === "worker")?.model, "openai-codex/gpt-6.3-astra, claude-code/claude-opus-5-6, anthropic/claude-opus-5-6");
     assert.equal(agents.find((agent) => agent.name === "scout")?.description, "custom scout");
     assert.equal(agents.find((agent) => agent.name === "scout")?.source, "user");
   } finally {

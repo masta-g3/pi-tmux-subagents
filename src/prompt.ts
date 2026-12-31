@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SYSTEM_PROMPT_APPEND_MAX_LENGTH } from "./names.js";
 import { agentSystemPath, taskPath } from "./paths.js";
 import type { AgentConfig, AgentTools, ThinkingLevel, TmuxSubagentJob } from "./types.js";
@@ -29,6 +30,27 @@ export function resolveModelAndThinking(model: string | undefined, thinking: Thi
     return { model: model.slice(0, colonIndex), thinking: suffix as ThinkingLevel };
   }
   return { model, thinking };
+}
+
+type ModelRegistry = ExtensionContext["modelRegistry"];
+type RegistryModel = Parameters<ModelRegistry["hasConfiguredAuth"]>[0];
+
+/** Picks the first model in a comma-separated list that Pi can use now. Returns undefined when none is. */
+export function chooseModel(models: string, registry?: Pick<ModelRegistry, "find" | "hasConfiguredAuth">): string | undefined {
+  const candidates = models.split(",").map((model) => model.trim()).filter(Boolean);
+  if (!registry || candidates.length === 0) return candidates[0];
+  const parsed = candidates.map((candidate) => {
+    const name = resolveModelAndThinking(candidate, undefined).model!;
+    const slash = name.indexOf("/");
+    const provider = name.slice(0, Math.max(slash, 0));
+    const known = slash === -1 ? undefined : registry.find(provider, name.slice(slash + 1));
+    // Auth belongs to the provider, so it can be checked for a model that is not in the catalog.
+    return { candidate, known, loggedIn: registry.hasConfiguredAuth(known ?? { provider } as RegistryModel) };
+  });
+  // Pi also accepts partial names, so a single model that is not in the catalog is left for Pi to resolve.
+  if (parsed.length === 1 && !parsed[0]!.known) return candidates[0];
+  // An older Pi may not list a newer model but still runs it when the provider has a login.
+  return (parsed.find((model) => model.known && model.loggedIn) ?? parsed.find((model) => model.loggedIn))?.candidate;
 }
 
 function taskContract(job: TmuxSubagentJob, task: string): string {

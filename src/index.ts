@@ -8,7 +8,7 @@ import { renderNotice, renderToolCall, renderToolResult } from "./render.js";
 import { NOTICE_TYPE, turnHistory } from "./turn-history.js";
 import { STATUS_KEY } from "./names.js";
 import { onUnknownHubFormat } from "./pi-agent-hub-adapter.js";
-import { resolveModelAndThinking, THINKING_LEVELS } from "./prompt.js";
+import { chooseModel, resolveModelAndThinking, THINKING_LEVELS } from "./prompt.js";
 import { stateRoot } from "./paths.js";
 import { DEFAULT_IDLE_TIMEOUT_MS, type DeliverAs, type PendingTurn, SubagentTurnError, cancelSubagent, getSubagentStatus, getSubagentStatuses, readSubagentResult, resumeSubagent, launchSubagent, sendSubagentAttentionReply, sendSubagentMessage, turnState, waitForAnySubagent, waitForSubagent } from "./run.js";
 import { loadJobs, resolveJob } from "./state.js";
@@ -50,6 +50,7 @@ type PiContext = {
   cwd: string;
   mode?: string;
   isIdle?: () => boolean;
+  modelRegistry?: ExtensionContext["modelRegistry"];
   sessionManager?: Pick<ExtensionContext["sessionManager"], "getEntries" | "getSessionId">;
   ui?: {
     theme?: { fg?: (token: any, text: string) => string; bg?: (token: any, text: string) => string; bold?: (text: string) => string };
@@ -1119,7 +1120,9 @@ export default function tmuxSubagentsExtension(pi: ExtensionAPI) {
       const background = params.background ?? Boolean(session || params.notify);
       const notifies = Boolean(session && background && params.notify !== false);
       const autoStopOnComplete = resolveAutoStopOnComplete(params.autoStopOnComplete);
-      const model = params.model?.trim() || agent.model;
+      const models = params.model?.trim() || agent.model;
+      const model = models && chooseModel(models, ctx?.modelRegistry);
+      if (models && !model) return reply(`Pi has no login or API key for the ${params.model?.trim() ? "requested model" : `${agent.name} agent`} (${models}). Nothing was launched. Ask the user to log in with /login, pass a model the user can use, or use an agent without a fixed model, such as delegate.`, undefined, true);
       const launchAgent = params.thinking
         ? { ...agent, model: resolveModelAndThinking(model, undefined).model, thinking: params.thinking }
         : { ...agent, model };

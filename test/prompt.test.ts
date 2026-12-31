@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { SYSTEM_PROMPT_APPEND_MAX_LENGTH } from "../src/names.js";
-import { buildPiArgs, writePromptFiles } from "../src/prompt.js";
+import { buildPiArgs, chooseModel, writePromptFiles } from "../src/prompt.js";
 import type { AgentConfig, TmuxSubagentJob } from "../src/types.js";
 
 const agent: AgentConfig = {
@@ -139,4 +139,21 @@ test("buildPiArgs exposes tmux_subagent when nested launches are allowed", () =>
   });
 
   assert.ok(args.includes("read,bash,tmux_subagent"));
+});
+
+test("chooseModel takes the first listed model that has a login", () => {
+  const registry = (...providers: string[]) => ({
+    find: (provider: string, id: string) => (id.startsWith("known") ? { provider, id } : undefined),
+    hasConfiguredAuth: (model: { provider: string }) => providers.includes(model.provider),
+  }) as any;
+
+  assert.equal(chooseModel("a/known, b/known", registry("a", "b")), "a/known");
+  assert.equal(chooseModel("a/known, b/known:high", registry("b")), "b/known:high");
+  assert.equal(chooseModel("a/retired, b/known", registry("a", "b")), "b/known");
+  assert.equal(chooseModel("a/newer, b/known", registry("a")), "a/newer");
+  assert.equal(chooseModel("a/known, b/known", registry()), undefined);
+  assert.equal(chooseModel("a/known", registry()), undefined);
+  assert.equal(chooseModel("sonnet", registry()), "sonnet");
+  assert.equal(chooseModel("a/partial", registry()), "a/partial");
+  assert.equal(chooseModel("a/known, b/known"), "a/known");
 });

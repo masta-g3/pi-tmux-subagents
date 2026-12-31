@@ -31,6 +31,8 @@ Hub's `registry.lock` uses the same code through `withRegistryLock()`, in the fo
 
 A parent process can supply up to 8,192 characters of opaque child guidance through `PI_TMUX_SUBAGENTS_SYSTEM_PROMPT_APPEND`. The launcher appends a bounded nonblank value after the normal child system instructions and forwards it in the child's explicit environment so nested launches enabled by the package's nesting policy receive the same guidance. This package does not parse the text or depend on Hub; without the variable, prompt generation and launch behavior are unchanged.
 
+`chooseModel` in `src/prompt.ts` resolves an agent's `model` list against the parent session's model registry before anything is created, so a missing login fails the launch instead of the child. A single model that the registry does not know is passed to Pi, which also accepts partial names. The job records only the chosen model, and resume reuses it.
+
 Agent frontmatter supports thinking levels `off`, `minimal`, `low`, `medium`, `high`, and `xhigh`. `buildPiArgs` emits the resolved value as an explicit `--thinking` argument, including `off`. A recognized `:<thinking>` suffix on the configured model takes precedence over the separate `thinking` field and is stripped from the `--model` value. Unknown suffixes remain part of the model string.
 
 ## Lifecycle
