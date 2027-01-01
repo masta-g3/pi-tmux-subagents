@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.3.0 - 2026-12-30
+## 0.3.0 - 2027-01-01
 
 - Requires Node.js 22.19 or newer and Pi 0.80.5 or newer. Use this version with `pi-agent-hub` 2.0.0. After updating, restart parent Pi sessions; running children keep the old version.
 - In print sessions, background launches and follow-ups now say that no notice will come and to use `wait` before finishing.
